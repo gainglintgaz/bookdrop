@@ -108,8 +108,23 @@ export interface StatementSummary {
 
 // Common date patterns in bank statements
 const DATE_PATTERN = /^(\d{1,2}\/\d{1,2}(?:\/\d{2,4})?)/
-// Amount patterns: $1,234.56 or 1,234.56 or -1234.56
-const AMOUNT_PATTERN = /[-−]?\$?\d{1,3}(?:,\d{3})*\.\d{2}/g
+// Capture a whole candidate first. A malformed debit must never leave just
+// its suffix or its running balance to be interpreted as a credit.
+const AMOUNT_PATTERN = /(?:[-−]\s*(?:\$\s*)?|\$\s*(?:[-−]\s*)?)?\d[\d,]*\.\d{2,}/g
+
+function statementAmounts(line: string) {
+  const amounts = []
+  for (const match of line.matchAll(AMOUNT_PATTERN)) {
+    const token = match[0].replace(/[$\s]/g, '').replace('−', '-')
+    const value = Number(token.replace(/,/g, ''))
+    if (!/^-?(?:\d+|\d{1,3}(?:,\d{3})+)\.\d{2}$/.test(token) || !Number.isFinite(value)) {
+      throw new Error('Malformed amount in PDF statement. Verify the amounts or import a CSV instead.')
+    }
+    amounts.push({ value, index: match.index })
+  }
+  return amounts
+}
+
 // Balance keywords
 const BALANCE_KEYWORDS = /(?:beginning|opening|starting|ending|closing|available)\s*balance/i
 
@@ -679,26 +694,12 @@ function extractTransactions(lines: string[]): ParsedTransaction[] {
     const dateMatch = line.match(DATE_PATTERN)
     if (!dateMatch) continue
 
-    // Extract amounts from the line
-    const amounts = [...line.matchAll(AMOUNT_PATTERN)].map(m => {
-      const cleaned = m[0].replace(/[$,]/g, '').replace('−', '-')
-      return parseFloat(cleaned)
-    })
+    const amounts = statementAmounts(line)
+    if (!amounts.length) continue
 
-    if (amounts.length === 0) continue
-
-    // Description is everything between date and first amount
-    const dateEnd = dateMatch[0].length
-    const amountStr = line.match(AMOUNT_PATTERN)?.[0] ?? ''
-    const amountStart = line.indexOf(amountStr)
-    const description = line
-      .substring(dateEnd, amountStart > dateEnd ? amountStart : undefined)
-      .trim()
-      .replace(/\s+/g, ' ')
-
-    // Last amount is usually the balance, second-to-last is the transaction amount
-    const amount = amounts.length >= 2 ? amounts[0] : amounts[0]
-    const balance = amounts.length >= 2 ? amounts[amounts.length - 1] : undefined
+    const description = line.slice(dateMatch[0].length, amounts[0].index).trim().replace(/\s+/g, ' ')
+    const amount = amounts[0].value
+    const balance = amounts.length >= 2 ? amounts[amounts.length - 1].value : undefined
 
     const transaction: ParsedTransaction = {
       date: dateMatch[1],
@@ -716,19 +717,13 @@ function extractTransactions(lines: string[]): ParsedTransaction[] {
 }
 
 function extractBalance(lines: string[], type: 'opening' | 'closing'): number | null {
-  const patterns = type === 'opening'
-    ? [/(?:beginning|opening|starting)\s*balance/i]
-    : [/(?:ending|closing|available)\s*balance/i]
-
+  const pattern = type === 'opening'
+    ? /(?:beginning|opening|starting)\s*balance/i
+    : /(?:ending|closing|available)\s*balance/i
   for (const line of lines) {
-    for (const pattern of patterns) {
-      if (pattern.test(line)) {
-        const amounts = [...line.matchAll(AMOUNT_PATTERN)].map(m =>
-          parseFloat(m[0].replace(/[$,]/g, '').replace('−', '-'))
-        )
-        if (amounts.length > 0) return amounts[amounts.length - 1]
-      }
-    }
+    if (!pattern.test(line)) continue
+    const last = statementAmounts(line).at(-1)
+    if (last) return last.value
   }
   return null
 }
