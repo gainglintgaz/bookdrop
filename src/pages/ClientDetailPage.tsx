@@ -3,7 +3,7 @@ import { useParams, Link, useSearchParams } from 'react-router-dom'
 import { supabase } from '@/lib/supabase'
 import { isDemoMode } from '@/lib/mode'
 import { getDemoClient, getDemoRequirementsWithUploads, getDemoReminderLogs } from '@/lib/demo-data'
-import { fetchRequirementsWithUploads } from '@/lib/db'
+import { fetchClientUploadHistory, fetchRequirementsWithUploads } from '@/lib/db'
 import { cn, formatPeriod, formatFileSize, getCurrentPeriod, formatDocType } from '@/lib/utils'
 import { computeSubmissionStatus, getMissingDocuments } from '@/types'
 import type { Client, RequirementWithUploads, ReminderLog } from '@/types'
@@ -26,7 +26,6 @@ import {
   type ClientPeriodSnapshot,
 } from '@/lib/client-cycles'
 import { getLearningStats } from '@/lib/category-memory'
-import { fetchClientUploadHistory, fetchRequirements } from '@/lib/db'
 import {
   computeStageStatuses,
   isPeriodDeskStage,
@@ -187,12 +186,9 @@ export function ClientDetailPage() {
         setEngagementLetters(letters)
 
         try {
-          const [history, allReqs] = await Promise.all([
-            fetchClientUploadHistory(clientId),
-            fetchRequirements(clientId),
-          ])
+          const history = await fetchClientUploadHistory(clientId)
           const snaps = buildPeriodSnapshots({
-            requirements: allReqs.map(r => ({ id: r.id, required: r.required })),
+            requirements: reqs,
             uploads: history,
             endYear: period.year,
             endMonth: period.month,
