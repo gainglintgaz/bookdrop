@@ -301,8 +301,9 @@ export function ClientDetailPage() {
   const handleZipDownload = async () => {
     setZipping(true)
     const zipName = `${client.business_name.replace(/\s+/g, '_')}_${period.year}_${String(period.month).padStart(2, '0')}.zip`
-    await downloadUploadsAsZip(allUploads, zipName)
+    const missing = await downloadUploadsAsZip(allUploads, zipName)
     setZipping(false)
+    if (missing.length > 0) return
     checkAndFireTrigger(TRIGGER_FIRST_ZIP, () =>
       setNudge('How did that go? Was everything you needed in the ZIP?'),
     )
