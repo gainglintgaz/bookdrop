@@ -3,6 +3,7 @@ import { useNavigate, useParams } from 'react-router-dom'
 import { supabase } from '@/lib/supabase'
 import { tenantConfig } from '@/lib/tenant.config'
 import { cn } from '@/lib/utils'
+import { saveClientEdits, RequirementHasUploadsError } from '@/lib/requirement-removal'
 import { LoadingSpinner } from '@/components/shared/LoadingSpinner'
 import { ErrorState } from '@/components/shared/ErrorState'
 import type { Client, DocumentRequirement, DocType } from '@/types'
@@ -14,6 +15,10 @@ interface RequirementDraft {
   label: string
   doc_type: DocType
   required: boolean
+}
+
+function toDraft(r: DocumentRequirement): RequirementDraft {
+  return { key: nextKey(), id: r.id, label: r.label, doc_type: r.doc_type, required: r.required }
 }
 
 let keyCounter = 1000
@@ -70,15 +75,7 @@ export function EditClientPage() {
 
       if (reqErr) throw new Error(reqErr.message)
 
-      setRequirements(
-        (reqs ?? []).map((r: DocumentRequirement) => ({
-          key: nextKey(),
-          id: r.id,
-          label: r.label,
-          doc_type: r.doc_type,
-          required: r.required,
-        })),
-      )
+      setRequirements((reqs ?? []).map(toDraft))
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Failed to load client')
     } finally {
@@ -115,66 +112,25 @@ export function EditClientPage() {
     setSubmitting(true)
 
     try {
-      // Update client row
-      const { error: updateErr } = await supabase
-        .from('clients')
-        .update({
+      await saveClientEdits(
+        client.id,
+        {
           business_name: businessName.trim(),
           contact_name: contactName.trim() || null,
           contact_email: contactEmail.trim(),
           notes_for_client: notesForClient.trim() || null,
           notes_private: notesPrivate.trim() || null,
           is_active: isActive,
-        })
-        .eq('id', client.id)
-
-      if (updateErr) throw new Error(updateErr.message)
-
-      // Delete removed requirements (those with existing IDs no longer in the list)
-      const { data: existingReqs } = await supabase
-        .from('document_requirements')
-        .select('id')
-        .eq('client_id', client.id)
-
-      const currentIds = new Set(requirements.filter(r => r.id).map(r => r.id))
-      const toDelete = (existingReqs ?? []).filter(r => !currentIds.has(r.id)).map(r => r.id)
-
-      if (toDelete.length > 0) {
-        const { error: delErr } = await supabase
-          .from('document_requirements')
-          .delete()
-          .in('id', toDelete)
-        if (delErr) throw new Error(delErr.message)
-      }
-
-      // Upsert requirements
-      const validReqs = requirements.filter(r => r.label.trim())
-      for (let i = 0; i < validReqs.length; i++) {
-        const req = validReqs[i]
-        if (req.id) {
-          // Update existing
-          const { error: upErr } = await supabase
-            .from('document_requirements')
-            .update({ label: req.label.trim(), doc_type: req.doc_type, required: req.required, sort_order: i })
-            .eq('id', req.id)
-          if (upErr) throw new Error(upErr.message)
-        } else {
-          // Insert new
-          const { error: insErr } = await supabase
-            .from('document_requirements')
-            .insert({
-              client_id: client.id,
-              label: req.label.trim(),
-              doc_type: req.doc_type,
-              required: req.required,
-              sort_order: i,
-            })
-          if (insErr) throw new Error(insErr.message)
-        }
-      }
+        },
+        requirements,
+      )
 
       navigate(`/clients/${client.id}`)
     } catch (err: unknown) {
+      if (err instanceof RequirementHasUploadsError) {
+        setRequirements(prev => [...prev, ...err.requirements.map(toDraft)])
+        window.scrollTo({ top: 0 }) // the message is shown at the top of the form
+      }
       setError(err instanceof Error ? err.message : 'Failed to save')
     } finally {
       setSubmitting(false)
