@@ -5,6 +5,15 @@
 // Works offline — no API calls, no data leaves the browser.
 
 import * as pdfjsLib from 'pdfjs-dist'
+import {
+  confirmReading,
+  parseCSVText,
+  TOTALS_NOTE,
+  type AmountAnswer,
+  type CsvList,
+  type CsvReview,
+  type CsvStatementSummary,
+} from './parse-csv-statement'
 
 // Use the bundled worker
 pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
@@ -99,6 +108,10 @@ export interface StatementSummary {
   totalCredits: number
   pageCount: number
   bankName: string | null
+  /** The file it was read from. Set for CSV files. */
+  filename?: string
+  /** CSV lists in which no words say what is money in and out. See readingNotes and switchList. */
+  lists?: CsvList[]
   // Type-specific details (populated when detected)
   creditCard?: CreditCardSummary
   payroll?: PayrollSummary
@@ -168,11 +181,30 @@ async function extractPDFLines(file: File): Promise<{ lines: string[]; pageCount
 // ─── CSV IMPORT (bank exports — most reliable path) ──────────────────────
 
 /** Parse a CSV bank/credit card export file (browser File wrapper over pure parser). */
-export async function parseCSVStatement(file: File): Promise<StatementSummary> {
-  const { parseCSVText } = await import('./parse-csv-statement')
-  const text = await file.text()
-  const csv = parseCSVText(text)
+export async function parseCSVStatement(file: File, opts?: { card?: boolean }): Promise<StatementSummary> {
+  const csv = parseCSVText(await file.text(), opts)
+  if (csv.review) throw new CsvNeedsReview(csv.problem, csv.review)
+  if (csv.problem) throw new Error(csv.problem)
+  return statementFromCsv(csv, file.name)
+}
+
+/** The numbers were read, but a person has to confirm them. The message is for places that cannot ask. */
+export class CsvNeedsReview extends Error {
+  readonly review: CsvReview
+  constructor(message: string | undefined, review: CsvReview) {
+    super(message)
+    this.review = review
+  }
+}
+
+export function confirmedStatement(review: CsvReview, answer: AmountAnswer, filename: string): StatementSummary {
+  return statementFromCsv(confirmReading(review, answer), filename)
+}
+
+function statementFromCsv(csv: CsvStatementSummary, filename: string): StatementSummary {
   return {
+    filename,
+    lists: csv.lists,
     statementType: 'bank',
     transactions: csv.transactions.map(t => ({
       ...t,
@@ -192,10 +224,10 @@ export async function parseCSVStatement(file: File): Promise<StatementSummary> {
 // ─── MAIN PARSER (auto-detects statement type) ───────────────────────────
 
 /** Parse any financial document PDF and extract structured data */
-export async function parseBankStatementPDF(file: File): Promise<StatementSummary> {
+export async function parseBankStatementPDF(file: File, opts?: { card?: boolean }): Promise<StatementSummary> {
   // CSV files go through the CSV parser
   if (file.name.toLowerCase().endsWith('.csv') || file.name.toLowerCase().endsWith('.qbo')) {
-    return parseCSVStatement(file)
+    return parseCSVStatement(file, opts)
   }
 
   const { lines, pageCount } = await extractPDFLines(file)
@@ -793,6 +825,8 @@ export function exportTransactionsCSV(
   transactions: ParsedTransaction[],
   businessName: string,
   period: string,
+  source: string,
+  notes: string[],
 ): void {
   const headers = ['Date', 'Description', 'Amount', 'Category', 'Balance']
   const rows = transactions.map(t => [
@@ -805,6 +839,7 @@ export function exportTransactionsCSV(
 
   const csvLines = [
     `# ${businessName} — Parsed Bank Transactions — ${period}`,
+    `# Read from ${source.replace(/[\r\n]+/g, ' ')}`,
     `# Auto-categorized by BookDrop on ${new Date().toLocaleDateString('en-US')}`,
     '',
     headers.join(','),
@@ -812,6 +847,8 @@ export function exportTransactionsCSV(
     '',
     `# Total Debits: ${transactions.filter(t => t.amount < 0).reduce((s, t) => s + Math.abs(t.amount), 0).toFixed(2)}`,
     `# Total Credits: ${transactions.filter(t => t.amount > 0).reduce((s, t) => s + t.amount, 0).toFixed(2)}`,
+    ...notes.map(n => `# ${n.replace(/[\r\n]+/g, ' ')} Please check.`),
+    `# ${TOTALS_NOTE}`,
   ]
 
   const csv = csvLines.join('\r\n')
@@ -819,7 +856,7 @@ export function exportTransactionsCSV(
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
   a.href = url
-  a.download = `${businessName.replace(/\s+/g, '_')}_transactions_${period}.csv`
+  a.download = `${businessName.replace(/\s+/g, '_')}_transactions_${period}_${source.replace(/\.\w+$/, '').replace(/[^\w-]+/g, '_')}.csv`
   document.body.appendChild(a)
   a.click()
   document.body.removeChild(a)

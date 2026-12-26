@@ -211,6 +211,12 @@ function completenessSteps(candidate: PrepCandidate): Array<{
   ]
 }
 
+/** What the person who uploaded the file said about plus and minus, if they were asked. */
+function amountsConfirmed(upload: UploadRow | undefined): 'as_written' | 'reversed' | undefined {
+  const answer = (upload?.parsed_summary as { amountsConfirmed?: unknown } | null)?.amountsConfirmed
+  return answer === 'as_written' || answer === 'reversed' ? answer : undefined
+}
+
 /**
  * Execute prep for one candidate:
  * 1) Try storage CSV + PDF text parse for bank/CC files
@@ -254,6 +260,7 @@ export async function executePrepCandidate(
       storage_path: u.storage_path,
       filename_original: u.filename_original,
       doc_type: req?.doc_type ?? null,
+      amounts_confirmed: amountsConfirmed(u),
     }
   })
 
@@ -279,7 +286,10 @@ export async function executePrepCandidate(
     })
 
     if (failed.length > 0) {
-      alerts.push(`${failed.length} storage download/parse failure(s)`)
+      alerts.push(
+        `${failed.length} storage download/parse failure(s): ` +
+          failed.map(p => `${p.filename} (${p.error ?? 'unknown reason'})`).join('; '),
+      )
     }
     if (pdfEmpty > 0) {
       alerts.push(
@@ -320,6 +330,7 @@ export async function executePrepCandidate(
           totalDebits: p.summary.totalDebits,
           transactionCount: total,
           source: p.parseKind,
+          amountsConfirmed: amountsConfirmed(uploads.find(u => u.id === p.uploadId)),
         }
         const categorization_summary = {
           totalCategorized: total,
