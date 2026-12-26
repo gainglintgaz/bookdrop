@@ -63,6 +63,7 @@ import { checkAndFireTrigger, TRIGGER_FIRST_ZIP, TRIGGER_FIRST_REMINDER } from '
 import { fetchEngagementLetters, uploadEngagementLetter } from '@/lib/db'
 import type { EngagementLetterWithSignature } from '@/types'
 import type { StatementSummary } from '@/lib/parse-bank-statement'
+import { TOTALS_NOTE } from '@/lib/parse-csv-statement'
 import {
   ArrowLeft, FileText, Download, Copy, CheckCircle, Clock, Send, Archive,
   Pencil, Loader2, Calendar, Table, MessageSquare, ShieldCheck, AlertTriangle,
@@ -1339,6 +1340,10 @@ function AnalysisTab({
           {workflowRunning ? 'Prep agent running…' : 'Run prep agent (allowlisted steps · human approve still required)'}
         </button>
       </div>
+
+      {(hasParsed || workflowResult) && section !== 'parse' && (
+        <p className="text-xs text-gray-600">{TOTALS_NOTE}</p>
+      )}
 
       {/* Workflow Result Panel — executive summary */}
       {workflowResult && (

@@ -43,21 +43,21 @@ export interface CsvReview {
   rows: CsvReviewRow[]
   /** What the file says if plus means money in and every row is right. An assumption until confirmed. */
   reading: CsvStatementSummary
+  /** The same with plus as money out, but only where nothing else in the file shows the direction. */
+  reversed: CsvStatementSummary
 }
 
 /** `reversed`: plus is money out. */
 export type AmountAnswer = 'as_written' | 'reversed'
 
 /** The numbers to use once a person confirmed them. */
-export function confirmReading({ reading }: CsvReview, answer: AmountAnswer): CsvStatementSummary {
-  if (answer === 'as_written') return reading
-  return {
-    ...reading,
-    transactions: reading.transactions.map(t => ({ ...t, amount: t.amount === 0 ? 0 : -t.amount })),
-    totalDebits: reading.totalCredits,
-    totalCredits: reading.totalDebits,
-  }
+export function confirmReading({ reading, reversed }: CsvReview, answer: AmountAnswer): CsvStatementSummary {
+  return answer === 'as_written' ? reading : reversed
 }
+
+/** Shown where totals are shown. */
+export const TOTALS_NOTE =
+  'Compare these totals with the statement. Amounts from PDFs without a plus or minus sign, and totals saved earlier, have not been checked.'
 
 const DATE_PATTERN = /^(\d{1,2}\/\d{1,2}(?:\/\d{2,4})?)/
 
@@ -159,6 +159,8 @@ interface CsvColumns {
   amount: number | null
   debit: number | null
   credit: number | null
+  /** An amount column next to separate debit and credit columns. It must say the same. */
+  repeated: number | null
   /** Columns whose heading says they may hold "Debit" or "Credit" next to the amount. */
   labels: number[]
   /** Columns headed "Sign", where a dash is a minus and not a blank. */
@@ -233,7 +235,7 @@ function readHeading(row: string[]): CsvColumns | null {
       /^(d ?c|c ?d|d ?r ?c ?r|c ?r ?d ?r|d ?b ?c ?r)$/.test(h) || (DEBIT_HEADING.test(h) && CREDIT_HEADING.test(h)),
   ).filter(i => !notLabels.includes(i))
   const balances = find(h => /\b(balance|bal)\b/.test(h) && !/\b(limit|type|date)\b/.test(h))
-  const accounts = find(h => /^(account|acct)( (number|no|name|id))?$/.test(h))
+  const accounts = find(h => /^(account|acct)( (number|no|name|id|type))?$/.test(h))
   const signs = labels.filter(i => /\bsign$/.test(headings[i]))
   const others = { labels, signs, notLabels, balances, accounts }
 
@@ -249,11 +251,13 @@ function readHeading(row: string[]): CsvColumns | null {
   }
 
   if (debits.length === 1 && credits.length === 1) {
-    return { dates, description, amount: null, debit: debits[0], credit: credits[0], ...others }
+    const same = amounts.filter(i => !/\b(foreign|original|local|currency|exchange|fx|tax|vat|fee)\b/.test(headings[i]))
+    const repeated = same.length === 1 ? same[0] : exactAmount.length === 1 ? exactAmount[0] : null
+    return { dates, description, amount: null, debit: debits[0], credit: credits[0], repeated, ...others }
   }
   const amount = amounts.length === 1 ? amounts[0] : exactAmount.length === 1 ? exactAmount[0] : null
   if (amount === null || debits.length > 0 || credits.length > 0) return null
-  return { dates, description, amount, debit: null, credit: null, ...others }
+  return { dates, description, amount, debit: null, credit: null, repeated: null, ...others }
 }
 
 const LOOKS_LIKE_MONEY = /\.\d|^[-−+($]|-$/
@@ -316,6 +320,7 @@ function guessColumns(rows: string[][]): CsvColumns | null {
     amount,
     debit: null,
     credit: null,
+    repeated: null,
     labels: [],
     signs: [],
     notLabels: [],
@@ -523,7 +528,8 @@ function checkBalance(rows: SectionRow[], columns: CsvColumns, card: boolean) {
     disagrees: false,
     explained: new Set<SectionRow>(),
     unexplained: new Map<SectionRow, string>(),
-    showsDirection: false,
+    /** Rows of an account whose balance also shows which way the money went. */
+    directed: new Set<SectionRow>(),
   }
   const groups = new Map<string, SectionRow[]>()
   for (const row of rows) {
@@ -551,8 +557,16 @@ function checkBalance(rows: SectionRow[], columns: CsvColumns, card: boolean) {
           return balance === null ? null : balance * sign
         }
         const known = group.filter(r => r.transaction).map(balanceOf).filter(b => b !== null)
+        if (known.length === 0) continue
         // The same balance on every row is the balance of the day, not a running one.
-        if (known.length === 0 || (known.length > 1 && new Set(known).size === 1)) continue
+        // Together with an opening balance it still shows how much moved.
+        if (known.length > 1 && new Set(known).size === 1) {
+          const others = group.filter(r => r.statesBalance && ![null, known[0]].includes(balanceOf(r)))
+          const moved = group.reduce((total, r) => total + toCents(r.transaction?.amount ?? 0), 0)
+          const change = others.length === 1 ? toCents(known[0]) - toCents(balanceOf(others[0])!) : moved
+          if (change !== moved && !(card && change === -moved)) result.unexplained.set(others[0], 'does not fit the amounts')
+          continue
+        }
         const tried = orders.map(o => followBalance(o, balanceOf))
         const best = tried.reduce((a, b) => (b.breaks < a.breaks || (b.breaks === a.breaks && b.outside.length < a.outside.length) ? b : a))
         // Equal amounts can fit one way in file order, and the other way newest first.
@@ -567,7 +581,7 @@ function checkBalance(rows: SectionRow[], columns: CsvColumns, card: boolean) {
     }
     const best = good.reduce((a, b) => (b.breaks < a.breaks ? b : a))
     if (best.certain) best.confirmed.forEach(r => result.explained.add(r))
-    if (best.certain && !card && best.confirmed.some(hasMoney)) result.showsDirection = true
+    if (best.certain && !card && best.confirmed.some(hasMoney)) group.forEach(r => result.directed.add(r))
     for (const r of best.broken) result.unexplained.set(r, 'does not fit the running balance')
     for (const r of best.outside) result.unexplained.set(r, 'is not part of the running balance')
   }
@@ -577,7 +591,8 @@ function checkBalance(rows: SectionRow[], columns: CsvColumns, card: boolean) {
 /** What came out of one section: a reason to refuse it, or what a person has to confirm. */
 interface Settled {
   refused: string | null
-  direction: boolean
+  /** Transactions for which only plus and minus show the direction. */
+  asked: CsvParsedTransaction[]
   rows: CsvReviewRow[]
 }
 
@@ -591,9 +606,11 @@ interface Settled {
  *  - Signs alone are an assumption: card exports often write purchases without a minus.
  * Nothing that does not fit is dropped: it is refused, or a person has to look at it.
  */
-function settleSection(rows: SectionRow[], columns: CsvColumns, card: boolean): Settled {
-  const refuse = (refused: string): Settled => ({ refused, direction: false, rows: [] })
+function settleSection(rows: SectionRow[], columns: CsvColumns, cardFile: boolean): Settled {
+  const refuse = (refused: string): Settled => ({ refused, asked: [], rows: [] })
   const paid = rows.filter(hasMoney)
+  const inCardColumn = (r: SectionRow) => columns.notLabels.some(i => namesCard(r.fields[i] ?? ''))
+  const card = cardFile || paid.some(r => inCardColumn(r) || r.fields.some((c, i) => i !== columns.description && /^(credit|charge) card$/i.test(c.trim())))
   const unconfirmed: SectionRow[] = []
   const amountText = (r: SectionRow) => (r.fields[columns.amount ?? -1] ?? '').trim()
   let shownByWords = columns.amount === null || paid.length === 0
@@ -604,13 +621,16 @@ function settleSection(rows: SectionRow[], columns: CsvColumns, card: boolean): 
     const money = (r: SectionRow, i: number | null) => parseMoney(r.fields[i ?? -1] ?? '') ?? 0
     const mixed = paid.some(r => money(r, columns.debit) > 0)
     unconfirmed.push(...paid.filter(r => (mixed && money(r, columns.debit) < 0) || money(r, columns.credit) < 0))
+    const labels = readLabels(paid, columns)
     const against = paid.filter((r, i) => {
-      const { hint, conflict } = readLabels(paid, columns)[i]
+      const { hint, conflict } = labels[i]
       return conflict || (hint !== null && (hint === 'debit') !== (r.transaction!.amount < 0))
     })
     if (against.length > 0) return refuse(conflicting(against.length))
+    const differs = differentAmount(rows, columns)
+    if (differs) return refuse(`The amount in row ${differs.row} is not the same as its debit or credit, so no totals are shown.`)
   } else if (paid.length > 0) {
-    const isPlus = (r: SectionRow) => /^[$£€\s]*\+|cr\s*$/i.test(amountText(r))
+    const isPlus = (r: SectionRow) => hasPlus(amountText(r))
     const minus = paid.some(r => r.transaction!.amount < 0)
     const plus = paid.some(isPlus)
     const labels = readLabels(paid, columns)
@@ -639,10 +659,15 @@ function settleSection(rows: SectionRow[], columns: CsvColumns, card: boolean): 
     return refuse(`An amount in ${rowCount(cut.length)} may be cut in two at its thousands comma (row ${cut[0].row}), so no totals are shown.`)
   }
   if (balance.disagrees) return refuse('The amounts do not match the running balance in this file, so no totals are shown.')
-  if (unconfirmed.length > 0 && (!balance.showsDirection || unconfirmed.some(r => !balance.explained.has(r)))) {
+  if (unconfirmed.some(r => !balance.directed.has(r) || !balance.explained.has(r))) {
     return refuse(columns.amount === null
       ? 'Some debits or credits have a minus sign and others do not, so no totals are shown.'
       : 'The amounts have no plus or minus sign, and nothing else says which are debit or credit, so no totals are shown.')
+  }
+
+  const asked = shownByWords ? [] : paid.filter(r => !balance.directed.has(r))
+  if (asked.length > 0 && paid.some(inCardColumn) && paid.some(r => !inCardColumn(r) && columns.accounts.some(i => (r.fields[i] ?? '').trim()))) {
+    return refuse(MIXED)
   }
 
   for (const r of rows) {
@@ -652,7 +677,7 @@ function settleSection(rows: SectionRow[], columns: CsvColumns, card: boolean): 
   }
   return {
     refused: null,
-    direction: !shownByWords && !balance.showsDirection,
+    asked: asked.map(r => r.transaction!),
     rows: [...balance.unexplained].map(([r, why]) => ({
       row: r.row,
       date: columns.dates.map(d => (r.fields[d] ?? '').trim()).find(isDate) ?? '',
@@ -661,6 +686,25 @@ function settleSection(rows: SectionRow[], columns: CsvColumns, card: boolean): 
       why,
     })),
   }
+}
+
+/** A card and a bank account, or two different lists, may use plus and minus in opposite ways. */
+const MIXED = 'This file holds more than one account or list, and plus and minus may not mean the same in each, so no totals are shown. Please export them one by one.'
+
+const hasPlus = (text: string) => /^[$£€\s]*\+|cr\s*$/i.test(text)
+
+/** The first row where an amount column says something else than the debit and credit columns next to it. */
+function differentAmount(rows: SectionRow[], { repeated }: CsvColumns): SectionRow | undefined {
+  if (repeated === null) return undefined
+  const text = (r: SectionRow) => (r.fields[repeated] ?? '').trim()
+  const minus = rows.some(r => (parseMoney(text(r)) ?? 0) < 0)
+  return rows.find(r => {
+    if (r.statesBalance || !text(r)) return false
+    const shown = parseMoney(text(r))
+    const amount = r.transaction?.amount ?? 0
+    if (shown === null || Math.abs(shown) !== Math.abs(amount)) return true
+    return shown !== 0 && (minus || hasPlus(text(r))) && (shown < 0) !== (amount < 0)
+  })
 }
 
 function conflicting(n: number): string {
@@ -769,6 +813,10 @@ function refuse(problem: string): CsvStatementSummary {
   return { ...emptyCsvSummary(), problem }
 }
 
+const CARD = /\bcard(s|member|holder)?\b|\b(visa|master ?card|amex|american express|line of credit|credit line|loan)\b/i
+/** A card or loan, where the balance is often what is owed. A debit card belongs to a bank account. */
+const namesCard = (cell: string) => CARD.test(cell.replace(/\b((visa|master ?card) )?debit( cards?)?\b/gi, ''))
+
 /** Descriptions that card statements use for a payment to the card. */
 const PAID_TO_CARD = /\b(payment|pymt|pmt)\b.*\bthank you\b|^(autopay|automatic payment)\b/i
 
@@ -820,8 +868,10 @@ export function parseCSVText(text: string, { card = false } = {}): CsvStatementS
   }
   if (!columns) return emptyCsvSummary()
 
-  const isCard = card ||
-    (heading ?? []).some(h => /\bcard\b/i.test(h)) || rows.slice(firstRow).some(row => row.some(c => PAID_TO_CARD.test(c.trim())))
+  // The lines above the list, headings, and lines without a date between or below the rows
+  const top = headingIdx >= 0 ? headingIdx : firstRow
+  const isCard = card || rows.some((row, i) =>
+    ((i < top || !row.some(isDate)) && row.some(namesCard)) || (i >= firstRow && row.some(c => PAID_TO_CARD.test(c.trim()))))
 
   const transactions: CsvParsedTransaction[] = []
   const settled: Settled[] = []
@@ -829,6 +879,8 @@ export function parseCSVText(text: string, { card = false } = {}): CsvStatementS
   let unreadable = 0
   let undated = 0
   let maybeBalance = 0
+  const headings = new Set([(heading ?? []).map(normalizeHeading).join()])
+  let namesAccount = false
 
   for (let i = firstRow; i < rows.length; i++) {
     if (looksLikeHeading(rows[i], heading) || (readHeading(rows[i]) && !rows[i].some(isDate))) {
@@ -841,9 +893,12 @@ export function parseCSVText(text: string, { card = false } = {}): CsvStatementS
       settled.push(settleSection(section, columns, isCard))
       section = []
       heading = rows[i]
+      headings.add(heading.map(normalizeHeading).join())
       columns = next
       continue
     }
+
+    if (!rows[i].some(isDate) && rows[i].some(c => namesCard(c) || /\b(account|acct|checking|savings)\b/i.test(c))) namesAccount = true
 
     const fields = alignRow(rows[i], heading ? heading.length : rows[i].length, columns.description)
     if (!fields) {
@@ -905,24 +960,25 @@ export function parseCSVText(text: string, { card = false } = {}): CsvStatementS
   const refused = settled.find(s => s.refused !== null)?.refused
   if (refused) return refuse(refused)
 
-  const totalDebits = transactions
-    .filter(t => t.amount < 0)
-    .reduce((s, t) => s + Math.abs(t.amount), 0)
-  const totalCredits = transactions
-    .filter(t => t.amount > 0)
-    .reduce((s, t) => s + t.amount, 0)
-  const reading: CsvStatementSummary = {
+  // One answer about plus and minus has to be right for every list it is used for
+  if (settled.filter(s => s.asked.length > 0).length > 1 && (headings.size > 1 || namesAccount)) return refuse(MIXED)
+
+  const period = settleDates(transactions)
+  const summarize = (transactions: CsvParsedTransaction[]): CsvStatementSummary => ({
     ...emptyCsvSummary(),
     transactions,
-    ...settleDates(transactions),
-    totalDebits: round2(totalDebits),
-    totalCredits: round2(totalCredits),
-  }
+    ...period,
+    totalDebits: round2(transactions.reduce((s, t) => s + Math.max(-t.amount, 0), 0)),
+    totalCredits: round2(transactions.reduce((s, t) => s + Math.max(t.amount, 0), 0)),
+  })
+  const reading = summarize(transactions)
 
-  const direction = settled.some(s => s.direction)
+  const asked = new Set(settled.flatMap(s => s.asked))
+  const direction = asked.size > 0
   const toCheck = settled.flatMap(s => s.rows).sort((a, b) => a.row - b.row)
   if (!direction && toCheck.length === 0) return reading
-  return { ...refuse(reviewProblem(direction, toCheck)), review: { direction, rows: toCheck, reading } }
+  const reversed = summarize(transactions.map(t => (asked.has(t) ? { ...t, amount: -t.amount } : t)))
+  return { ...refuse(reviewProblem(direction, toCheck)), review: { direction, rows: toCheck, reading, reversed } }
 }
 
 /** One text for places that cannot ask, such as the server. */

@@ -16,7 +16,8 @@ interface AmountQuestionProps {
 }
 
 export function AmountQuestion({ filename, review, clientAnswer, onAnswer }: AmountQuestionProps) {
-  const { transactions } = review.reading
+  // Only rows that the answer changes. Others in the file say themselves which way they went.
+  const transactions = review.reading.transactions.filter((t, i) => t.amount !== review.reversed.transactions[i].amount)
   const examples = [transactions.find(t => t.amount < 0), transactions.find(t => t.amount > 0)]
     .filter(t => t !== undefined)
 
@@ -62,7 +63,7 @@ export function AmountQuestion({ filename, review, clientAnswer, onAnswer }: Amo
         <>
           <p>
             This file shows money in and money out only with plus and minus, and some banks and
-            cards use them the other way round. Which one is right?
+            cards use them the other way round. Compare with the statement: which one is right?
           </p>
           {clientAnswer && (
             <p>Your client chose: {clientAnswer === 'as_written' ? 'minus is money out' : 'minus is money in'}.</p>

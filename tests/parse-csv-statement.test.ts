@@ -568,6 +568,104 @@ describe('parseCSVText: third review', () => {
   })
 })
 
+describe('parseCSVText: fourth review', () => {
+  const refused = (csv: string, why: RegExp) => {
+    const s = parseCSVText(csv)
+    expect({ review: s.review, n: s.transactions.length, in: s.totalCredits, out: s.totalDebits }).toEqual({ review: undefined, n: 0, in: 0, out: 0 })
+    expect(s.problem).toMatch(why)
+  }
+  const accepted = (csv: string) => {
+    const s = parseCSVText(csv)
+    expect(s.problem).toBeUndefined()
+    return s.transactions.map(t => t.amount)
+  }
+  const both = (csv: string) => {
+    const { review } = parseCSVText(csv)
+    return (['as_written', 'reversed'] as const).map(a => confirmReading(review!, a)).map(r => [r.transactions.map(t => t.amount), r.totalDebits, r.totalCredits])
+  }
+
+  describe('1: a file that says it is a card, wherever it says so', () => {
+    // 100 spent and 50 paid back. The balance is what is owed, and rises with a purchase.
+    const list = ['Date,Description,Amount,Balance', '1/1,Shop,60.00,60.00', '1/2,Shop,40.00,100.00', '1/3,Paid,-50.00,50.00']
+    const file = (...lines: string[]) => lines.join('\n')
+    const column = (heading: string, value: string) => list.map((l, i) => `${l},${i ? value : heading}`).join('\n')
+    it('is trusted as a bank file only when nothing says card', () => {
+      expect(accepted(file(...list))).toEqual([60, 40, -50])
+      expect(accepted(file('Checking Account Statement', '', ...list))).toEqual([60, 40, -50])
+      expect(accepted(file('Visa Debit Card Statement', ...list))).toEqual([60, 40, -50])
+      expect(accepted(column('Account Type', 'Checking'))).toEqual([60, 40, -50])
+    })
+    it.each([
+      ['title', file('Credit Card Statement', ...list)],
+      ['title next to a date', file('Card ending in 1234,1/31/2026', '', ...list)],
+      ['name of the card', file('Account:,Visa Platinum', ...list)],
+      ['loan', file('Line of Credit', ...list)],
+      ['last line', file(...list, 'Credit Card Statement')],
+      ['account type', column('Account Type', 'Credit Card')],
+      ['account name', column('Account', 'MASTERCARD 1234')],
+      ['type', column('Type', 'Credit Card')],
+      ['no heading', file('Credit Card Statement', ...list.slice(1))],
+    ])('asks: %s', (_, csv) => {
+      expect(asked(csv)).toEqual({ direction: true, rows: [], in: 100, out: 50 })
+      expect(both(csv)[1]).toEqual([[-60, -40, 50], 100, 50])
+    })
+    it('needs no question when words say debit and credit', () => {
+      expect(accepted('Credit Card Statement\nDate,Description,Debit,Credit\n1/1,Shop,60.00,\n1/2,Paid,,50.00')).toEqual([-60, 50])
+    })
+    it('refuses a card and a bank account in one list when only signs show the direction', () => {
+      const mixed = 'Date,Account Type,Description,Amount\n1/1,Checking,Rent,-100.00\n1/2,Credit Card,Shop,80.00'
+      refused(mixed, /more than one account/)
+      expect(accepted(mixed.replace('Amount', 'Amount,Type').replace('-100.00', '-100.00,Debit').replace('80.00', '80.00,Credit'))).toEqual([-100, 80])
+    })
+  })
+
+  describe('2: an amount next to its debit and credit columns', () => {
+    const file = (...lines: string[]) => ['Date,Description,Debit,Credit,Amount', ...lines].join('\n')
+    it('is accepted when it says the same, or is blank', () => {
+      expect(accepted(file('1/1,Rent,10.00,,-10.00', '1/2,Pay,,20.00,20.00'))).toEqual([-10, 20])
+      expect(accepted(file('1/1,Rent,10.00,,10.00', '1/2,Pay,,20.00,20.00'))).toEqual([-10, 20])
+      expect(accepted(file('1/1,Rent,10.00,,', '1/2,Pay,,20.00,20.00'))).toEqual([-10, 20])
+      expect(accepted('Date,Description,Debit,Credit,Foreign Amount\n1/1,Rent,10.00,,9.20')).toEqual([-10])
+    })
+    it.each([
+      ['another amount', '1/2,Rent,10.00,,-100.00'], ['another amount without a sign', '1/2,Pay,,10.00,100.00'],
+      ['the other direction', '1/2,Pay,,10.00,-10.00'], ['a plus on a debit', '1/2,Rent,10.00,,+10.00'],
+      ['an amount and no debit or credit', '1/2,Rent,,,-10.00'], ['an unreadable amount', '1/2,Rent,10.00,,1.0.0'],
+    ])('is refused with the row number: %s', (_, odd) => {
+      refused(file('1/1,Rent,5.00,,-5.00', odd, '1/3,Pay,,20.00,20.00'), /amount in row 3 is not the same/)
+    })
+  })
+
+  describe('4: the answer changes only what was asked', () => {
+    const words = 'Date,Description,Amount,Type\n1/1,Rent,100.00,Debit\n1/2,Pay,500.00,Credit'
+    const signs = 'Date,Description,Amount\n1/3,Shop,80.00\n1/4,Paid,-20.00'
+    it('leaves a list alone that says debit and credit itself', () => {
+      for (const [csv, ...expected] of [
+        [`${words}\n${signs}`, [-100, 500, 80, -20], [-100, 500, -80, 20]],
+        [`${signs}\n${words}`, [80, -20, -100, 500], [-80, 20, -100, 500]],
+      ] as Array<[string, number[], number[]]>) {
+        expect(asked(csv)).toMatchObject({ direction: true })
+        expect(both(csv)).toEqual([[expected[0], 120, 580], [expected[1], 180, 520]])
+      }
+    })
+    it('leaves an account alone whose balance shows the direction', () => {
+      const csv = 'Account Number,Date,Description,Amount,Balance\n1,1/1,Rent,-100.00,900.00\n1,1/2,Pay,50.00,950.00\n2,1/1,Shop,80.00,\n2,1/2,Paid,-20.00,'
+      expect(both(csv).map(r => r[0])).toEqual([[-100, 50, 80, -20], [-100, 50, -80, 20]])
+    })
+    it('asks once when the same heading is repeated, and refuses lists that may differ', () => {
+      expect(asked(`${signs}\n${signs}`)).toMatchObject({ direction: true })
+      refused(`${signs}\nDate,Payee,Amount\n1/5,Rent,-100.00`, /more than one account or list/)
+      refused(`${signs}\nSavings account\n${signs}`, /more than one account or list/)
+    })
+  })
+
+  it('asks when the opening balance and one balance on every row do not fit the amounts', () => {
+    const file = (opening: string) => `Date,Description,Type,Amount,Balance\n1/1,Opening balance,,,${opening}\n1/2,Rent,Debit,-100.00,900.00\n1/2,Pay,Credit,50.00,900.00`
+    expect(accepted(file('950.00'))).toEqual([-100, 50])
+    expect(asked(file('1000.00'))).toEqual({ direction: false, rows: [2], in: 50, out: 100 })
+  })
+})
+
 /*
  * Generated files with known transactions. For every row the direction and the amount are
  * compared, not only the totals. A file may be read right, asked about, or refused.
@@ -721,8 +819,28 @@ describe('generated files', { timeout: 60_000 }, () => {
           heading, sign, month, newestFirst, labels: [lab, owed === null ? null : ['Balance', n => ((balance -= n) * owed).toFixed(2)]], shows: n => n * -purchases,
         })
         check(result, file, null, { card: true })
+        // The same when only the file says that it is a card
+        for (const csv of [`Credit Card Statement\n${file.csv}`, `Account:,Visa 1234\n\n${file.csv}`]) check(result, { ...file, csv })
       }
     expect(done('card files', result).asked).toBeGreaterThan(0)
+  })
+
+  it('debit and credit columns next to an amount that says the same, or something else in one row', () => {
+    const same = tally()
+    const different = tally()
+    for (const month of months) for (const { heading, sign } of all) for (const shown of ['minus', 'plus and minus', 'brackets', 'bare']) for (const newestFirst of [false, true]) {
+      if (layouts[heading as keyof typeof layouts] !== 'split') continue
+      const file = (change: (n: number, i: number) => number, as = shown) =>
+        build({ heading, sign, month, newestFirst, labels: [['Amount', (n, i) => signs[as](change(n, i))]] })
+      check(same, file(n => n))
+      for (const at of month.keys()) for (const change of [(n: number) => n * 10, (n: number) => n + 0.01, (n: number) => -n]) {
+        const odd = file((n, i) => (i === at ? change(n) : n))
+        // Without any sign in the amounts, a wrong direction is not in the file
+        if (odd.csv !== file(n => n, 'bare').csv) check(different, odd, odd.rowOf(at))
+      }
+    }
+    expect(done('repeated amounts', same)).toMatchObject({ asked: 0, refused: 0 })
+    expect(done('contradicting amounts', different)).toMatchObject({ right: 0 })
   })
 
   it('one wrong amount, one wrong sign, or both, in a file with a running balance', () => {
