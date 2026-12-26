@@ -227,7 +227,12 @@ export function ClientDetailPage() {
     }
   }, [clientId, period.year, period.month])
 
+  // For work that outlives a month or client change, such as sending a reminder: it must
+  // reload what is selected now, not what was selected when it started.
+  const loadSelected = useRef(fetchData)
+
   useEffect(() => {
+    loadSelected.current = fetchData
     fetchData()
   }, [fetchData])
 
@@ -352,7 +357,7 @@ export function ClientDetailPage() {
       checkAndFireTrigger(TRIGGER_FIRST_REMINDER, () =>
         setNudge('Reminder sent. We\'ll log it so you can track response time.'),
       )
-      fetchData()
+      loadSelected.current()
     }
   }
 
