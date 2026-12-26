@@ -31,7 +31,7 @@ function Get-Cap($relPath) {
 
 # Find every MD in the project (skip node_modules, dist, .git)
 $files = Get-ChildItem -Path $root -Recurse -Filter '*.md' -ErrorAction SilentlyContinue |
-  Where-Object { $_.FullName -notmatch '\\(node_modules|dist|\.git|\.cursor)\\' }
+  Where-Object { $_.FullName -notmatch '[/\\](node_modules|dist|\.git|\.cursor)[/\\]' }
 
 $findings = @()
 foreach ($f in $files) {
