@@ -214,6 +214,30 @@ export const LAYOUTS: Layout[] = [
     '11/03/2026,2222,TRANSFER,300.00,1300.00',
     '11/04/2026,1111,CLIENT PAYMENT,2000.00,5500.00',
     '11/06/2026,2222,PHONE,-45.00,1255.00') },
+  { name: 'Amount in the currency of the account next to the transaction amount', amounts: [-110, 220], csv: lines(
+    'Date,Description,Type,Amount (Account Currency),Transaction Amount (USD)',
+    '11/02/2026,STORE,Debit,-110.00,-80.00',
+    '11/10/2026,CLIENT PAYMENT,Credit,220.00,160.00') },
+  { name: 'Two amounts, and no heading says which is meant', amounts: [-110, 220], asks: 'rows', csv: lines(
+    'Date,Description,Type,Amount,Net Amount',
+    '11/02/2026,STORE,Debit,-110.00,-80.00',
+    '11/10/2026,CLIENT PAYMENT,Credit,220.00,160.00') },
+  { name: 'Two accounts under Source Account', amounts: [-1500, 300, 2000, -45], asks: 'direction', csv: lines(
+    'Date,Source Account,Description,Amount',
+    '11/03/2026,Checking,RENT,-1500.00',
+    '11/03/2026,Savings,TRANSFER,300.00',
+    '11/04/2026,Checking,CLIENT PAYMENT,2000.00',
+    '11/06/2026,Savings,PHONE,-45.00') },
+  { name: 'A dash for empty in Debit, Credit and Balance', amounts: [500, -80, -20], csv: lines(
+    'Date,Description,Debit,Credit,Balance',
+    '11/03/2026,Payroll,-,500.00,-',
+    '11/04/2026,STORE,80.00,–,1420.00',
+    '11/05/2026,FEE,$20.00,$ -,1400.00') },
+  { name: 'A dash for an empty amount', amounts: [-80, 500], asks: 'rows', csv: lines(
+    'Date,Description,Type,Amount',
+    '11/03/2026,STORE,Debit,-80.00',
+    '11/04/2026,CARD CHECK,Debit,—',
+    '11/05/2026,CLIENT PAYMENT,Credit,500.00') },
   { name: 'Only money in, no signs', amounts: [2000, 300], asks: 'direction', csv: lines(
     'Date,Description,Amount',
     '11/03/2026,CLIENT PAYMENT,2000.00',
@@ -229,5 +253,102 @@ describe('ordinary export layouts', () => {
     expect(!s.review && (s.lists ?? []).length > 0, 'has a note').toBe(noted ?? false)
     const found = (s.review?.reading ?? s).transactions.map(t => t.amount)
     expect(plusIsOut ? found.map(a => -a) : found).toEqual(readAs ?? amounts)
+  })
+})
+
+/** Every heading word the reader knows for an account, an amount, a fee or another currency, in every layout it fits. */
+describe('ordinary export layouts with other heading words', () => {
+  const OWN = ['Account Amount', 'Amount (Account Currency)', 'Acct Amt', 'Billing Amount', 'Billed Amount', 'Local Amount', 'Local Currency Amount', 'Posted Amount', 'Settled Amount', 'Settlement Amount']
+  const PLAIN = ['Amount', 'Transaction Amount', 'Amount (USD)', 'Amt', 'Value', 'Net Amount']
+  const SIDE = ['Fee Amount', 'Fees Amount', 'Tax Amount', 'VAT Amount', 'Foreign Amount', 'Foreign Currency Amount', 'Original Amount', 'Original Currency Amount', 'Transaction Currency Amount', 'Exchange Amount', 'FX Amount']
+  const ACCOUNT = ['Account', 'Acct', 'Account Number', 'Acct No.', 'Account Name', 'Account Type', 'Account ID', 'Source Account', 'Bank Account', 'From Account', 'Account Nickname']
+  const NO_ACCOUNT = ['Account Currency', 'Account Limit', 'Payee Account', 'Counterparty Account', 'Counter Party Account', 'Beneficiary Account', 'Recipient Account', 'Destination Account', 'To Account', 'Other Account']
+
+  interface Table { layout: Layout; heading: string[]; rows: string[][]; amount: number; date: number }
+  const cells = (line: string) => (line.match(/("[^"]*"|[^,]*)(,|$)/g) ?? []).slice(0, line.endsWith(',') ? undefined : -1).map(c => c.replace(/,$/, ''))
+  const tables = LAYOUTS.flatMap((layout): Table[] => {
+    const all = layout.csv.replace(/^\uFEFF/, '').trimEnd().split(/\r?\n/)
+    const at = all.findIndex(l => /\bdate\b/i.test(l) && l.split(',').length >= 3)
+    if (at !== 0 || /without quotes/.test(layout.name)) return []
+    const [heading, ...rows] = all.map(cells)
+    const amounts = heading.flatMap((h, i) => (/\b(amount|amt)\b/i.test(h) && !/debit|credit|fee/i.test(h) ? [i] : []))
+    if (rows.some(r => r.length !== rows[0].length)) return []
+    return [{ layout, heading, rows, amount: amounts.length === 1 ? amounts[0] : -1, date: heading.findIndex(h => /date/i.test(h)) }]
+  })
+  const text = (heading: string[], rows: string[][]) => [heading, ...rows].map(r => r.join(',')).join('\n')
+  /** Never refused, never other numbers. Asks what the layout asks, or more if `more`. */
+  const check = ({ layout }: Table, csv: string, more = false) => {
+    const s = parseCSVText(csv)
+    const reading = s.review?.reading ?? s
+    expect(s.problem !== undefined && !s.review, `refused: ${s.problem}\n${csv}`).toBe(false)
+    const sign = layout.plusIsOut ? -1 : 1
+    expect(reading.transactions.map(t => t.amount * sign), csv).toEqual(layout.readAs ?? layout.amounts)
+    if (more) expect(s.review, csv).toBeDefined()
+    else expect([s.review?.direction ?? false, (s.review?.rows.length ?? 0) > 0], `${s.problem}\n${csv}`).toEqual([/direction/.test(layout.asks ?? ''), /rows/.test(layout.asks ?? '')])
+    return reading
+  }
+  const withAmount = tables.filter(t => t.amount >= 0)
+  const rename = (t: Table, name: string) => t.heading.map((h, i) => (i === t.amount ? name : h))
+  const other = (_: string[], i: number) => (i % 2 ? '7.77' : '3.33')
+  /** The extra column in front of the amount, and behind everything. */
+  const both = (t: Table, heading: string[], name: string, value: (r: string[], i: number) => string) => [
+    text([...heading.slice(0, t.amount), name, ...heading.slice(t.amount)], t.rows.map((r, i) => [...r.slice(0, t.amount), value(r, i), ...r.slice(t.amount)])),
+    ...(t.rows[0].length === heading.length ? [text([...heading, name], t.rows.map((r, i) => [...r, value(r, i)]))] : []),
+  ]
+
+  it('finds enough layouts to try', () => {
+    expect(tables.length).toBeGreaterThan(35)
+    expect(withAmount.length).toBeGreaterThan(20)
+  })
+
+  it('every word for the amount', () => {
+    for (const t of withAmount) for (const name of [...OWN, ...PLAIN, ...SIDE]) {
+      // A fee next to another fee: neither is the amount for sure
+      check(t, text(rename(t, name), t.rows), SIDE.includes(name) && t.heading.some(h => /fee/i.test(h)))
+    }
+  })
+
+  it('a fee, tax or other currency next to it', () => {
+    for (const t of withAmount) for (const name of [...OWN, ...PLAIN]) for (const side of SIDE) {
+      for (const csv of both(t, rename(t, name), side, other)) check(t, csv)
+    }
+    for (const t of tables.filter(t => t.amount < 0 && t.heading.length === t.rows[0].length)) for (const side of SIDE) {
+      check(t, text([...t.heading, side], t.rows.map((r, i) => [...r, other(r, i)])))
+    }
+  })
+
+  it('the transaction amount next to the amount of the account', () => {
+    for (const t of withAmount) for (const name of OWN) for (const side of ['Transaction Amount', 'Transaction Amount (USD)']) {
+      for (const csv of both(t, rename(t, name), side, other)) check(t, csv)
+    }
+  })
+
+  it('two amounts that may both be meant: asks, unless they are the same or the balance settles it', () => {
+    for (const t of withAmount) for (const [name, second] of [['Amount', 'Net Amount'], ['Amount', 'Transaction Amount'], ['Amount', 'Amount (USD)'], ['Billing Amount', 'Amount'], ['Local Amount', 'Net Amount'], ['Posted Amount', 'Billed Amount']]) {
+      for (const csv of both(t, rename(t, name), second, other)) {
+        const s = parseCSVText(csv)
+        const chosen = s.review?.reading ?? s
+        expect(s.problem !== undefined && !s.review, `${s.problem}\n${csv}`).toBe(false)
+        const right = JSON.stringify(chosen.transactions.map(a => a.amount * (t.layout.plusIsOut ? -1 : 1))) === JSON.stringify(t.layout.readAs ?? t.layout.amounts)
+        expect(s.review !== undefined && s.review.rows.length > 0 || (right && t.heading.some(h => /bal/i.test(h))), csv).toBe(true)
+      }
+      for (const csv of both(t, rename(t, name), second, r => r[t.amount])) check(t, csv)
+    }
+  })
+
+  it('every word for an account: two accounts are two lists, one account changes nothing', () => {
+    for (const t of tables.filter(t => !t.heading.some(h => /account/i.test(h)) && t.heading.length === t.rows[0].length)) {
+      for (const name of [...ACCOUNT, ...NO_ACCOUNT]) check(t, text([...t.heading, name], t.rows.map(r => [...r, 'Main'])))
+      for (const name of NO_ACCOUNT) check(t, text([...t.heading, name], t.rows.map((r, i) => [...r, `N${i}`])))
+      for (const name of ACCOUNT) {
+        const twice = [...t.rows.map(r => [...r, 'First']), ...t.rows.map(r => [...r, 'Second'])]
+        const s = parseCSVText(text([...t.heading, name], twice))
+        const reading = s.review?.reading ?? s
+        const alone = parseCSVText(t.layout.csv)
+        const lists = (alone.review?.reading ?? alone).lists?.length ?? 0
+        expect(reading.transactions, `${s.problem}`).toHaveLength(2 * t.layout.amounts.length)
+        expect(reading.lists?.map(l => l.name) ?? []).toEqual(lists ? ['Account First', 'Account Second'] : [])
+      }
+    }
   })
 })

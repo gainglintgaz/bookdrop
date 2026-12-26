@@ -801,6 +801,12 @@ describe('parseCSVText: decided for each account', () => {
     return { asked: lists.filter(l => l.asked).map(l => l.name), noted: lists.filter(l => !l.asked).map(l => l.name), amounts: transactions.map(t => t.amount), lists }
   }
 
+  const accepted = (csv: string) => {
+    const s = parseCSVText(csv)
+    expect(s.problem).toBeUndefined()
+    return s.transactions.map(t => t.amount)
+  }
+
   it('1: labels in one account do not settle another', () => {
     const csv = 'Date,Account,Description,Type,Amount\n1/2,Checking,Rent,Debit,-100.00\n1/3,Visa Credit Card,Store,Sale,80.00'
     expect(asked(csv)).toEqual({ direction: true, rows: [], in: 80, out: 100 })
@@ -840,6 +846,34 @@ describe('parseCSVText: decided for each account', () => {
     }
     // The only amount there is
     expect(rowsOf('Date,Description,Local Amount\n1/1,Store,-80.00\n1/2,Pay,500.00').amounts).toEqual([-80, 500])
+  })
+
+  it('the amount of the account goes before the one in another currency', () => {
+    const csv = 'Date,Description,Type,Amount (Account Currency),Transaction Amount (USD)\n1/2,Store,Debit,-110.00,-80.00'
+    expect(accepted(csv)).toEqual([-110])
+    expect(accepted('Date,Description,Type,Transaction Amount (USD),Amount (Account Currency)\n1/2,Store,Debit,-80.00,-110.00')).toEqual([-110])
+    // Not clear: asked, with the other number
+    expect(parseCSVText(csv.replace('Transaction Amount (USD)', 'Amount')).problem).toMatch(/row 2 .*-110\.00\) has another amount, -80\.00, in a second amount column/)
+    // Only such columns: the fee comes last
+    expect(asked('Date,Description,Type,Fee Amount,Foreign Amount\n1/2,Store,Debit,-1.00,-80.00')).toMatchObject({ rows: [2], out: 80 })
+  })
+
+  it('two accounts under Source Account have a switch each', () => {
+    const csv = 'Date,Source Account,Description,Amount,Balance\n1/1,Checking,Rent,-10.00,90.00\n1/1,Savings,In,5.00,55.00\n1/2,Checking,Pay,30.00,120.00\n1/2,Savings,Fee,-1.00,54.00'
+    const s = parseCSVText(csv)
+    expect(readingNotes(s)).toHaveLength(2)
+    expect(switchList(s, 1).transactions.map(t => t.amount)).toEqual([-10, -5, 30, 1])
+  })
+
+  it('a dash on its own is an empty cell', () => {
+    for (const dash of ['-', '–', '—', '$ -']) {
+      expect(accepted(`Date,Description,Debit,Credit\n1/1,Payroll,${dash},500.00\n1/2,Rent,20.00,${dash}`)).toEqual([500, -20])
+      expect(accepted(`Date,Description,Debit,Credit,Amount\n1/1,Payroll,${dash},500.00,500.00\n1/2,Rent,20.00,${dash},${dash}`)).toEqual([500, -20])
+      expect(asked(`Date,Description,Debit,Credit\n1/1,Payroll,${dash},500.00\n1/2,Rent,${dash},${dash}`)).toMatchObject({ direction: false, rows: [3] })
+      expect(asked(`Date,Description,Type,Amount\n1/1,Payroll,Credit,500.00\n1/2,Rent,Debit,${dash}`)).toMatchObject({ direction: false, rows: [3] })
+    }
+    // In a column for signs it is still a minus
+    expect(asked('Date,Description,Sign,Amount\n1/1,Rent,—,100\n1/2,Pay,+,500')).toEqual({ direction: true, rows: [], in: 500, out: 100 })
   })
 
   it('4: a long list without a heading is read once', () => {

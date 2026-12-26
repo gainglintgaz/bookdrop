@@ -218,6 +218,8 @@ interface CsvColumns {
   credit: number | null
   /** An amount column next to separate debit and credit columns. It must say the same. */
   repeated: number | null
+  /** Other columns whose heading says that they may be the amount. */
+  rivals: number[]
   /** Columns whose heading says they may hold "Debit" or "Credit" next to the amount. */
   labels: number[]
   /** Columns headed "Sign", where a dash is a minus and not a blank. */
@@ -235,8 +237,12 @@ interface CsvColumns {
 const DEBIT_HEADING = /\b(debits?|dr|withdrawals?|money out|paid out)\b/
 const CREDIT_HEADING = /\b(credits?|cr|deposits?|money in|paid in)\b/
 const NOT_MONEY_HEADING = /\b(balance|bal|limit|card|number|no|score|available)\b/
-/** An amount next to the main one: a fee, tax, or another currency. */
-const SIDE_AMOUNT_HEADING = /\b(foreign|original|local|currency|exchange|fx|tax|vat|fee)\b/
+/** An amount next to the main one: a fee, a tax, or the amount before it was exchanged. */
+const SIDE_AMOUNT_HEADING = /\b(foreign|original|transaction currency|exchange|fx|tax|vat|fees?)\b/
+/** The amount in the currency of the account itself. */
+const OWN_AMOUNT_HEADING = /\b(account|acct|billing|billed|local|posted|settled|settlement)\b/
+/** Not the account that the file is about, but the one on the other side. */
+const OTHER_ACCOUNT_HEADING = /\b(counter ?party|payee|beneficiary|recipient|destination|to|other)\b/
 const DESCRIPTION_HEADINGS = [
   /\bdescription\b/,
   /\b(payee|merchant)\b/,
@@ -259,7 +265,7 @@ function isDate(cell: string): boolean {
  * Null when it is not clear: "-100 CR" says both, and "1.500" may be 1,500.
  */
 function parseMoney(cell: string): number | null {
-  let text = cell.trim().replace(/[−–]/g, '-').replace(/[$£€\s]/g, '').toUpperCase()
+  let text = cell.trim().replace(/[−–—]/g, '-').replace(/[$£€\s]/g, '').toUpperCase()
   let negative = false
   const bracketed = text.match(/^\((.+)\)$/)
   if (bracketed) {
@@ -278,6 +284,14 @@ function parseMoney(cell: string): number | null {
   return negative && value !== 0 ? -value : value
 }
 
+const DASH = /^[-−–—]$/
+
+/** The text of a money cell. A dash on its own, also as "$ -", means empty. */
+function moneyText(row: string[], column: number | null): string {
+  const text = column === null ? '' : (row[column] ?? '').trim()
+  return DASH.test(text.replace(/[$£€\s]/g, '')) ? '' : text
+}
+
 /** Match a heading row to columns. Returns null unless both date and money are clear. */
 function readHeading(row: string[]): CsvColumns | null {
   const headings = row.map(normalizeHeading)
@@ -290,17 +304,24 @@ function readHeading(row: string[]): CsvColumns | null {
   const anyAmounts = find(h => (/\b(amount|amt)\b/.test(h) || h === 'value') && !NOT_MONEY_HEADING.test(h))
     .filter(i => !debits.includes(i) && !credits.includes(i))
   const mainAmounts = anyAmounts.filter(i => !SIDE_AMOUNT_HEADING.test(headings[i]))
-  const amounts = mainAmounts.length > 0 ? mainAmounts : anyAmounts
-  const exactAmount = amounts.filter(i => headings[i] === 'amount' || headings[i] === 'transaction amount')
+  const ownAmounts = mainAmounts.filter(i => OWN_AMOUNT_HEADING.test(headings[i]))
+  // The best heading comes first. The others may be the amount too, so rows in which they differ are asked about.
+  // Next to the account's own amount, the transaction amount is the one in the other currency.
+  const [amount = null, ...rivals] = mainAmounts.length === 0
+    ? [...anyAmounts].sort((a, b) => Number(/\b(fees?|tax|vat)\b/.test(headings[a])) - Number(/\b(fees?|tax|vat)\b/.test(headings[b])))
+    : ownAmounts.length > 0 ? [...ownAmounts, ...mainAmounts.filter(i => !ownAmounts.includes(i) && !/\btransaction\b/.test(headings[i]))]
+      : [...mainAmounts].sort((a, b) => Number(headings[b] === 'amount') - Number(headings[a] === 'amount'))
   const notLabels = find(h => /\b(card|account|acct|cleared|clr|reconciled)\b/.test(h))
   const labels = find(
     h => /\b(type|indicator|sign)$/.test(h) || h === 'details' || h === 'transaction' ||
       /^(d ?c|c ?d|d ?r ?c ?r|c ?r ?d ?r|d ?b ?c ?r)$/.test(h) || (DEBIT_HEADING.test(h) && CREDIT_HEADING.test(h)),
   ).filter(i => !notLabels.includes(i))
   const balances = find(h => /\b(balance|bal)\b/.test(h) && !/\b(limit|type|date)\b/.test(h))
-  const accounts = find(h => /^(account|acct)( (number|no|name|id|type))?$/.test(h))
   const signs = labels.filter(i => /\bsign$/.test(headings[i]))
   const texts = find(h => DESCRIPTION_HEADINGS.some(p => p.test(h)))
+  const notAccounts = [...dates, ...debits, ...credits, ...anyAmounts, ...balances, ...texts]
+  const accounts = find(h => /\b(account|acct)\b/.test(h) && !/\b(currency|ccy|limit|fees?|balance|bal)\b/.test(h) && !OTHER_ACCOUNT_HEADING.test(h))
+    .filter(i => !notAccounts.includes(i))
   const others = { labels, signs, notLabels, balances, accounts, texts, unsure: false }
 
   if (dates.length === 0) return null
@@ -315,12 +336,11 @@ function readHeading(row: string[]): CsvColumns | null {
   }
 
   if (debits.length === 1 && credits.length === 1) {
-    const repeated = mainAmounts.length === 1 ? mainAmounts[0] : exactAmount.length === 1 ? exactAmount[0] : null
-    return { dates, description, amount: null, debit: debits[0], credit: credits[0], repeated, ...others }
+    const repeated = mainAmounts.length > 0 && (rivals.length === 0 || headings[amount!] === 'amount') ? amount : null
+    return { dates, description, amount: null, debit: debits[0], credit: credits[0], repeated, rivals: [], ...others }
   }
-  const amount = amounts.length === 1 ? amounts[0] : exactAmount.length === 1 ? exactAmount[0] : null
   if (amount === null || debits.length > 0 || credits.length > 0) return null
-  return { dates, description, amount, debit: null, credit: null, repeated: null, ...others }
+  return { dates, description, amount, debit: null, credit: null, repeated: null, rivals, ...others }
 }
 
 const LOOKS_LIKE_MONEY = /\.\d|^[-−+($]|-$/
@@ -353,7 +373,7 @@ function guessColumns(rows: string[][]): CsvColumns | null {
 
   const width = dataRows.reduce((w, r) => Math.max(w, r.length), 0)
   // Read once: every check below looks at whole columns
-  const table = Array.from({ length: width }, (_, i) => dataRows.map(r => (r[i] ?? '').trim()))
+  const table = Array.from({ length: width }, (_, i) => dataRows.map(r => moneyText(r, i)))
   const cells = (i: number) => table[i]
   const numeric: number[] = []
   for (let i = 0; i < width; i++) {
@@ -393,6 +413,7 @@ function guessColumns(rows: string[][]): CsvColumns | null {
     debit: null,
     credit: null,
     repeated: null,
+    rivals: [],
     labels: [],
     signs: [],
     notLabels: [],
@@ -444,11 +465,9 @@ function joinDescription(row: string[], width: number, columns: CsvColumns, fits
 
 /** Signed amount for one row: null = no amount in this row, 'unreadable' = could not be read. */
 function readAmount(row: string[], columns: CsvColumns): number | null | 'unreadable' {
-  const cell = (i: number | null) => (i === null ? '' : (row[i] ?? '').trim())
-
   if (columns.debit !== null && columns.credit !== null) {
-    const debitText = cell(columns.debit)
-    const creditText = cell(columns.credit)
+    const debitText = moneyText(row, columns.debit)
+    const creditText = moneyText(row, columns.credit)
     if (!debitText && !creditText) return null
     const debit = debitText ? parseMoney(debitText) : 0
     const credit = creditText ? parseMoney(creditText) : 0
@@ -456,7 +475,7 @@ function readAmount(row: string[], columns: CsvColumns): number | null | 'unread
     return debit !== 0 ? -Math.abs(debit) : credit
   }
 
-  const text = cell(columns.amount)
+  const text = moneyText(row, columns.amount)
   if (!text) return null
   const amount = parseMoney(text)
   if (amount === null) return 'unreadable'
@@ -487,7 +506,7 @@ function readLabel(cell: string): Direction | 'other' | null {
   const text = cell.trim()
   if (!text) return null
   if (text === '+') return 'credit'
-  if (/^[-−–]$/.test(text)) return 'debit'
+  if (DASH.test(text)) return 'debit'
   const word = normalizeHeading(text.replace(/\./g, ''))
   if (/^(d|dr|db|dbit|debits?|withdrawals?|money out|paid out)$/.test(word)) return 'debit'
   if (/^(c|cr|crdt|credits?|deposits?|money in|paid in)$/.test(word)) return 'credit'
@@ -528,7 +547,7 @@ function readLabels(rows: SectionRow[], columns: CsvColumns) {
     const cells = rows.map(r => (r.fields[i] ?? '').trim())
     // A dash on its own is a filler, unless the column is for signs or also has plus signs.
     const filler = !columns.signs.includes(i) && !cells.includes('+')
-    const values = cells.map(c => (/^[-−–]$/.test(c) && filler ? null : readLabel(c)))
+    const values = cells.map(c => (DASH.test(c) && filler ? null : readLabel(c)))
     const has = (v: Direction | 'other') => values.includes(v)
     const announced = columns.labels.includes(i)
     const directions = values.map(v => (v === 'other' ? null : v))
@@ -791,6 +810,10 @@ function settleAccount(account: string, rows: SectionRow[], columns: CsvColumns,
     }
     if (against > 0) return refuse(conflicting(against))
     open = paid.filter(r => !labelOf(r).word && !/(dr|cr)$/i.test(amountText(r)))
+    for (const r of paid) {
+      const rival = columns.rivals.map(i => moneyText(r.fields, i)).find(t => t && parseMoney(t) !== parseMoney(amountText(r)))
+      if (rival) checks.set(r, `has another amount, ${rival}, in a second amount column`)
+    }
     proven = !isCard && paid.some(r => labelOf(r).word && (hasPlus(amountText(r)) || parseMoney(amountText(r))! < 0))
     if (open.length > 0) shownBy = minus || plus || open.some(r => labelOf(r).label !== null) ? 'signs' : 'nothing'
   }
@@ -835,7 +858,7 @@ const hasPlus = (text: string) => /^[$£€\s]*\+|cr\s*$/i.test(text)
 /** The first row where an amount column says something else than the debit and credit columns next to it. */
 function differentAmount(rows: SectionRow[], { repeated }: CsvColumns): SectionRow | undefined {
   if (repeated === null) return undefined
-  const text = (r: SectionRow) => (r.fields[repeated] ?? '').trim()
+  const text = (r: SectionRow) => moneyText(r.fields, repeated)
   const minus = rows.some(r => (parseMoney(text(r)) ?? 0) < 0)
   return rows.find(r => {
     if (r.statesBalance || !text(r)) return false

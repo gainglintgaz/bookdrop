@@ -3,7 +3,7 @@
 // Supports: bank, credit card, payroll, utility, mortgage, student loan.
 // Runs entirely client-side — no data leaves the browser.
 
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { cn } from '@/lib/utils'
 import {
   parseBankStatementPDF,
@@ -80,6 +80,8 @@ function StatementIcon({ type, className }: { type: StatementType; className?: s
 
 export function StatementParserPanel({ requirements, clientName, year, month, onStatementsParsed }: Props) {
   const [results, setResults] = useState<ParsedRequirement[]>([])
+  /** The results as they are now, also for a file that took a while to read. */
+  const latest = useRef(results)
   const [parsingAll, setParsingAll] = useState(false)
   const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set())
 
@@ -94,15 +96,21 @@ export function StatementParserPanel({ requirements, clientName, year, month, on
 
   if (parseable.length === 0) return null
 
+  const show = (next: ParsedRequirement[]) => {
+    latest.current = next
+    setResults(next)
+  }
+  /** The analysis gets every number that this panel shows, so leaving the panel changes nothing. */
+  const passOn = (stayHere: boolean) =>
+    onStatementsParsed?.(latest.current.flatMap(r => r.summary ?? []), stayHere || latest.current.some(r => r.review || r.parsing))
+
   const handleParseAll = async () => {
     if (isDemoMode) {
       // In demo mode, generate synthetic parsed results
       const demoResults = generateDemoParseResults(requirements)
-      setResults(demoResults)
+      show(demoResults)
       setExpandedIds(new Set(demoResults.filter(r => r.summary).map(r => r.uploadId)))
-      if (onStatementsParsed) {
-        onStatementsParsed(demoResults.filter(r => r.summary).map(r => r.summary!))
-      }
+      passOn(false)
       return
     }
 
@@ -118,7 +126,7 @@ export function StatementParserPanel({ requirements, clientName, year, month, on
         parsing: true,
       }
       newResults.push(entry)
-      setResults([...newResults])
+      show([...newResults])
 
       try {
         const { data: fileData, error: dlError } = await supabase.storage
@@ -128,7 +136,7 @@ export function StatementParserPanel({ requirements, clientName, year, month, on
         if (dlError || !fileData) {
           entry.error = dlError?.message ?? 'Failed to download file'
           entry.parsing = false
-          setResults([...newResults])
+          show([...newResults])
           continue
         }
 
@@ -143,10 +151,11 @@ export function StatementParserPanel({ requirements, clientName, year, month, on
         entry.error = err instanceof Error ? err.message : 'Parse failed'
         entry.parsing = false
       }
-      setResults([...newResults])
+      show([...newResults])
     }
 
     setParsingAll(false)
+    passOn(true)
   }
 
   const handleParseFile = async (file: File, uploadId: string, card: boolean) => {
@@ -159,10 +168,7 @@ export function StatementParserPanel({ requirements, clientName, year, month, on
       parsing: true,
     }
 
-    setResults(prev => {
-      const filtered = prev.filter(r => r.uploadId !== uploadId)
-      return [...filtered, entry]
-    })
+    show([...latest.current.filter(r => r.uploadId !== uploadId), entry])
 
     const done: ParsedRequirement = { ...entry, parsing: false }
     try {
@@ -172,22 +178,12 @@ export function StatementParserPanel({ requirements, clientName, year, month, on
       done.error = err instanceof Error ? err.message : 'Failed to parse document'
     }
 
-    setResults(prev => {
-      const filtered = prev.filter(r => r.uploadId !== uploadId)
-      return [...filtered, done]
-    })
+    show([...latest.current.filter(r => r.uploadId !== uploadId), done])
 
     // Expand the result
     setExpandedIds(prev => new Set([...prev, uploadId]))
 
-    // Notify parent. While a question is open it stays here, without numbers for this file.
-    if (onStatementsParsed) {
-      const allSummaries = results
-        .filter(r => r.summary && r.uploadId !== uploadId)
-        .map(r => r.summary!)
-      if (done.summary) allSummaries.push(done.summary)
-      onStatementsParsed(allSummaries, done.review !== undefined)
-    }
+    passOn(false)
   }
 
   const handleAnswer = (entry: ParsedRequirement, answer: AmountAnswer | null) => {
@@ -196,14 +192,14 @@ export function StatementParserPanel({ requirements, clientName, year, month, on
     const next = results.map(r => r !== entry ? r : answer
       ? { ...rest, summary: confirmedStatement(review, answer, rest.filename), error: null }
       : { ...rest, error: 'The amounts were not confirmed, so no totals are shown.' })
-    setResults(next)
-    if (!next.some(r => r.review)) onStatementsParsed?.(next.flatMap(r => r.summary ?? []))
+    show(next)
+    passOn(false)
   }
 
   const handleSwitch = (entry: ParsedRequirement, list: number) => {
     const next = results.map(r => (r === entry && r.summary ? { ...r, summary: switchList(r.summary, list) } : r))
-    setResults(next)
-    if (!next.some(r => r.review || r.parsing)) onStatementsParsed?.(next.flatMap(r => r.summary ?? []), true)
+    show(next)
+    passOn(true)
   }
 
   const toggleExpand = (id: string) => {
