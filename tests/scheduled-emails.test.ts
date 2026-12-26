@@ -139,3 +139,40 @@ it('counts an accepted engagement email as before', async () => {
   expect(await run(engagementEmails)).toMatchObject({ ok: true, sent: 1 })
   expect(tables.bookkeepers[0].plan).toBe('free')
 })
+
+it('retries a client who was added on the reminder day itself', async () => {
+  tables.clients[0].created_at = '2026-11-10T09:00:00' // the run is later that day
+  sendEmail.mockResolvedValueOnce(refused)
+  await run(autoReminders)
+  vi.setSystemTime(new Date('2026-11-11T14:00:00Z'))
+  expect(await run(autoReminders)).toMatchObject({ success: true, sent: 1 })
+})
+
+it('two runs at the same time deliver one email', async () => {
+  // Like the email service: a request with a key it has already accepted is not sent again.
+  const delivered = new Map<string, unknown>()
+  sendEmail.mockImplementation(async (email: { idempotencyKey?: string }) => {
+    delivered.set(email.idempotencyKey ?? `no key ${delivered.size}`, email)
+    return accepted
+  })
+  await Promise.all([run(autoReminders), run(autoReminders)])
+  expect(sendEmail).toHaveBeenCalledTimes(2)
+  expect(sendEmail.mock.calls[0]).toEqual(sendEmail.mock.calls[1])
+  expect(delivered.size).toBe(1)
+})
+
+it('uses another key for another client, month and reminder number', async () => {
+  tables.clients.push({ ...tables.clients[0], id: 'd' })
+  tables.reminder_schedules.push({ client_id: 'd', reminder_number: 1, day_of_month: 10, is_active: true })
+  await run(autoReminders)
+  vi.setSystemTime(new Date('2026-12-10T14:00:00Z'))
+  await run(autoReminders)
+  tables.reminder_schedules[0].reminder_number = 2
+  await run(autoReminders)
+  const keys = sendEmail.mock.calls.map(([email]) => email.idempotencyKey)
+  expect(keys).toEqual([
+    'auto-reminder/c/2026-11/1', 'auto-reminder/d/2026-11/1',
+    'auto-reminder/c/2026-12/1', 'auto-reminder/d/2026-12/1',
+    'auto-reminder/c/2026-12/2',
+  ])
+})

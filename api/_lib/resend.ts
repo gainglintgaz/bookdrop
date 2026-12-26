@@ -15,6 +15,8 @@ export interface SendEmailOptions {
   subject: string
   html: string
   replyTo?: string
+  /** The email service sends only one email for the same key (up to 256 characters). */
+  idempotencyKey?: string
 }
 
 export async function sendEmail(options: SendEmailOptions): Promise<{ success: boolean; emailId?: string; error?: string }> {
@@ -30,7 +32,7 @@ export async function sendEmail(options: SendEmailOptions): Promise<{ success: b
       subject: options.subject,
       html: options.html,
       replyTo: options.replyTo,
-    })
+    }, options.idempotencyKey ? { idempotencyKey: options.idempotencyKey } : undefined)
 
     if (error) {
       console.error('[Email] Resend error:', error)

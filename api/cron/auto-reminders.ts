@@ -88,9 +88,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           continue
         }
 
-        // A retry is only for clients who were already here on the reminder day
-        const dueDate = new Date(currentYear, currentMonth - 1, schedule.day_of_month)
-        if (schedule.day_of_month < dayOfMonth && new Date(client.created_at) >= dueDate) {
+        // A retry is only for clients who were here by the end of the reminder day
+        const dayAfterDue = new Date(currentYear, currentMonth - 1, schedule.day_of_month + 1)
+        if (schedule.day_of_month < dayOfMonth && new Date(client.created_at) >= dayAfterDue) {
           skipCount++
           continue
         }
@@ -145,6 +145,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
             tone: (bookkeeper.reminder_tone as 'friendly' | 'professional' | 'firm') ?? 'professional',
           }),
           replyTo: bookkeeper.reply_to_email as string,
+          // Two runs at the same time ask for the same email, so only one is sent
+          idempotencyKey: `auto-reminder/${client.id}/${currentYear}-${String(currentMonth).padStart(2, '0')}/${schedule.reminder_number}`,
         })
 
         // Record it only once the email service has accepted it, so a refused one is retried
