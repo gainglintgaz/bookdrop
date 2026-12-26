@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback, lazy, Suspense } from 'react'
+import { useEffect, useState, useCallback, useRef, lazy, Suspense } from 'react'
 import { useParams, Link, useSearchParams } from 'react-router-dom'
 import { supabase } from '@/lib/supabase'
 import { isDemoMode } from '@/lib/mode'
@@ -127,7 +127,12 @@ export function ClientDetailPage() {
   const bookkeeperId = useAuthStore(state => state.bookkeeper?.id ?? null)
   const plan = useAuthStore(state => state.bookkeeper?.plan ?? 'free')
 
+  // Loads can overlap when the client or month changes. Only the newest may change the page.
+  const newestLoad = useRef(0)
+
   const fetchData = useCallback(async () => {
+    const thisLoad = ++newestLoad.current
+    const replaced = () => thisLoad !== newestLoad.current
     if (!clientId) return
     setLoading(true)
     setError(null)
@@ -157,36 +162,48 @@ export function ClientDetailPage() {
           setCycleHistoryError('History unavailable — showing this month only')
         }
       } else {
-        const { data: clientData, error: clientErr } = await supabase
-          .from('clients')
-          .select('*')
-          .eq('id', clientId)
-          .maybeSingle()
+        // Independent reads start together. They are read below in the order they used to run,
+        // so the first problem shown stays the same.
+        const clientRead = Promise.resolve(
+          supabase.from('clients').select('*').eq('id', clientId).maybeSingle()
+        )
+        const requirementsRead = fetchRequirementsWithUploads(clientId, period.year, period.month)
+        const remindersRead = Promise.resolve(
+          supabase
+            .from('reminder_log')
+            .select('*')
+            .eq('client_id', clientId)
+            .eq('period_year', period.year)
+            .eq('period_month', period.month)
+            .order('sent_at', { ascending: false })
+        )
+        const lettersRead = fetchEngagementLetters(clientId)
+        const historyRead = fetchClientUploadHistory(clientId)
+        // An early failure below must not leave the other reads' errors unhandled.
+        void Promise.allSettled([clientRead, requirementsRead, remindersRead, lettersRead, historyRead])
 
+        const { data: clientData, error: clientErr } = await clientRead
+        if (replaced()) return
         if (clientErr) throw new Error(clientErr.message)
         if (!clientData) throw new Error('Client not found')
-
         setClient(clientData)
 
-        const reqs = await fetchRequirementsWithUploads(clientId, period.year, period.month)
+        const reqs = await requirementsRead
+        if (replaced()) return
         setRequirements(reqs)
 
-        const { data: reminders, error: remErr } = await supabase
-          .from('reminder_log')
-          .select('*')
-          .eq('client_id', clientId)
-          .eq('period_year', period.year)
-          .eq('period_month', period.month)
-          .order('sent_at', { ascending: false })
-
+        const { data: reminders, error: remErr } = await remindersRead
+        if (replaced()) return
         if (remErr) throw new Error(remErr.message)
         setReminderLog(reminders ?? [])
 
-        const letters = await fetchEngagementLetters(clientId)
+        const letters = await lettersRead
+        if (replaced()) return
         setEngagementLetters(letters)
 
         try {
-          const history = await fetchClientUploadHistory(clientId)
+          const history = await historyRead
+          if (replaced()) return
           const snaps = buildPeriodSnapshots({
             requirements: reqs,
             uploads: history,
@@ -195,16 +212,18 @@ export function ClientDetailPage() {
           })
           setCycleSnapshots(snaps)
         } catch (histErr) {
+          if (replaced()) return
           console.warn('[ClientDetail] cycle history failed:', histErr)
           setCycleSnapshots(null)
           setCycleHistoryError('History unavailable — showing this month only')
         }
       }
     } catch (err: unknown) {
+      if (replaced()) return
       const message = err instanceof Error ? err.message : 'Failed to load client'
       setError(message)
     } finally {
-      setLoading(false)
+      if (!replaced()) setLoading(false)
     }
   }, [clientId, period.year, period.month])
 
