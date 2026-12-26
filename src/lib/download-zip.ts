@@ -7,15 +7,20 @@ import { supabase } from '@/lib/supabase'
 import { isDemoMode } from '@/lib/mode'
 import type { DocumentUpload } from '@/types'
 
+/**
+ * Returns the names of files that could not be downloaded (empty when all are there).
+ * They are named on screen and in a note inside the ZIP, so a partial ZIP is never
+ * mistaken for a complete one.
+ */
 export async function downloadUploadsAsZip(
   uploads: DocumentUpload[],
   zipFilename: string,
-): Promise<void> {
-  if (uploads.length === 0) return
+): Promise<string[]> {
+  if (uploads.length === 0) return []
 
   if (isDemoMode) {
     alert(`Demo Mode: ZIP download simulated for ${uploads.length} file(s) as "${zipFilename}"`)
-    return
+    return []
   }
 
   const zip = new JSZip()
@@ -36,6 +41,12 @@ export async function downloadUploadsAsZip(
     })
   )
 
+  const missing = uploads.filter((_, i) => !downloadResults[i]).map(u => u.filename_original)
+  if (missing.length === uploads.length) {
+    alert(`No ZIP was made. None of the files could be downloaded:\n\n${missing.join('\n')}`)
+    return missing
+  }
+
   // Add to ZIP with deduplication
   const usedNames = new Set<string>()
   for (const result of downloadResults) {
@@ -53,6 +64,13 @@ export async function downloadUploadsAsZip(
     zip.file(filename, result.data)
   }
 
+  if (missing.length > 0) {
+    zip.file(
+      'MISSING FILES.txt',
+      `This ZIP is not complete. These files could not be downloaded:\r\n\r\n${missing.join('\r\n')}\r\n`,
+    )
+  }
+
   // Generate ZIP and trigger browser download
   const blob = await zip.generateAsync({ type: 'blob' })
   const url = URL.createObjectURL(blob)
@@ -64,4 +82,9 @@ export async function downloadUploadsAsZip(
   a.click()
   document.body.removeChild(a)
   URL.revokeObjectURL(url)
+
+  if (missing.length > 0) {
+    alert(`The ZIP is not complete. These files could not be downloaded:\n\n${missing.join('\n')}`)
+  }
+  return missing
 }
