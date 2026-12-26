@@ -25,6 +25,8 @@ export interface CsvStatementSummary {
   problem?: string
   /** Set with `problem` when a person can settle it: what was read, and what to confirm. */
   review?: CsvReview
+  /** Lists in this file whose direction can be switched, because no words settle it. */
+  lists?: CsvList[]
 }
 
 /** A row that a person has to look at before the totals are used. */
@@ -37,22 +39,69 @@ export interface CsvReviewRow {
   why: string
 }
 
+/** Transactions that belong together: under one heading, and from one account. */
+export interface CsvList {
+  name: string
+  /** Which transactions, by their place in `transactions`. */
+  rows: number[]
+  /** What shows the direction: plus and minus, nothing at all, or words that the balance contradicts. */
+  shownBy: 'signs' | 'nothing' | 'words'
+  /** A person has to confirm the direction first. If not, the running balance fits. */
+  asked: boolean
+  /** Plus was counted as money out. */
+  switched: boolean
+}
+
 export interface CsvReview {
-  /** Plus and minus are the only evidence, so it may be the other way round, as on many card exports. */
+  /** Some list may be the other way round, as on many card exports. */
   direction: boolean
   rows: CsvReviewRow[]
   /** What the file says if plus means money in and every row is right. An assumption until confirmed. */
   reading: CsvStatementSummary
-  /** The same with plus as money out, but only where nothing else in the file shows the direction. */
-  reversed: CsvStatementSummary
 }
 
 /** `reversed`: plus is money out. */
 export type AmountAnswer = 'as_written' | 'reversed'
 
-/** The numbers to use once a person confirmed them. */
-export function confirmReading({ reading, reversed }: CsvReview, answer: AmountAnswer): CsvStatementSummary {
-  return answer === 'as_written' ? reading : reversed
+/** The numbers to use once a person confirmed them. Lists that were not asked about stay as they are. */
+export function confirmReading({ reading }: CsvReview, answer: AmountAnswer): CsvStatementSummary {
+  if (answer === 'as_written') return reading
+  return (reading.lists ?? []).reduce((s, list, i) => (list.asked ? switchList(s, i) : s), reading)
+}
+
+/** Can one answer settle everything? If not, the bookkeeper has to look, not the client. */
+export function isOneQuestion({ rows, reading }: CsvReview): boolean {
+  return rows.length === 0 && (reading.lists ?? []).filter(l => l.asked).length === 1
+}
+
+type WithLists = Pick<CsvStatementSummary, 'totalDebits' | 'totalCredits' | 'lists'> & { transactions: Array<{ amount: number }> }
+
+/** Turn money in and money out round for one list. */
+export function switchList<T extends WithLists>(statement: T, index: number): T {
+  const list = statement.lists?.[index]
+  if (!list) return statement
+  const own = new Set(list.rows)
+  const transactions = statement.transactions.map((t, i) => (own.has(i) && t.amount !== 0 ? { ...t, amount: -t.amount } : t))
+  return {
+    ...statement,
+    transactions,
+    ...totalsOf(transactions),
+    lists: statement.lists!.map((l, i) => (i === index ? { ...l, switched: !l.switched } : l)),
+  }
+}
+
+function totalsOf(transactions: Array<{ amount: number }>) {
+  return {
+    totalDebits: round2(transactions.reduce((s, t) => s + Math.max(-t.amount, 0), 0)),
+    totalCredits: round2(transactions.reduce((s, t) => s + Math.max(t.amount, 0), 0)),
+  }
+}
+
+/** How each list was read, for every place that shows its numbers. */
+export function readingNotes({ lists = [] }: { lists?: CsvList[] }): string[] {
+  return lists.map(l => (lists.length > 1 ? `${l.name}: ` : '') + (l.shownBy === 'words'
+    ? `Debit and credit were counted ${l.switched ? 'the other way round' : 'as written'}, but the balance moves the other way than expected for a bank account.`
+    : `Amounts without a minus were counted as money ${l.switched ? 'out' : 'in'}${l.shownBy === 'signs' ? `, amounts with a minus as money ${l.switched ? 'in' : 'out'}` : ''}.`))
 }
 
 /** Shown where totals are shown. */
@@ -156,6 +205,8 @@ function emptyCsvSummary(): CsvStatementSummary {
 interface CsvColumns {
   dates: number[]
   description: number | null
+  /** Columns with free text, such as a description, payee or memo. */
+  texts: number[]
   amount: number | null
   debit: number | null
   credit: number | null
@@ -171,6 +222,8 @@ interface CsvColumns {
   balances: number[]
   /** Account columns: a file with several accounts has several running balances. */
   accounts: number[]
+  /** No heading says which column is the amount, so a person has to check it. */
+  unsure: boolean
 }
 
 const DEBIT_HEADING = /\b(debits?|dr|withdrawals?|money out|paid out)\b/
@@ -237,7 +290,8 @@ function readHeading(row: string[]): CsvColumns | null {
   const balances = find(h => /\b(balance|bal)\b/.test(h) && !/\b(limit|type|date)\b/.test(h))
   const accounts = find(h => /^(account|acct)( (number|no|name|id|type))?$/.test(h))
   const signs = labels.filter(i => /\bsign$/.test(headings[i]))
-  const others = { labels, signs, notLabels, balances, accounts }
+  const texts = find(h => DESCRIPTION_HEADINGS.some(p => p.test(h)))
+  const others = { labels, signs, notLabels, balances, accounts, texts, unsure: false }
 
   if (dates.length === 0) return null
 
@@ -288,7 +342,7 @@ function guessColumns(rows: string[][]): CsvColumns | null {
   const date = dataRows[0]?.findIndex(isDate) ?? -1
   if (date === -1) return null
 
-  const width = Math.max(...dataRows.map(r => r.length))
+  const width = dataRows.reduce((w, r) => Math.max(w, r.length), 0)
   const cells = (i: number) => dataRows.map(r => (r[i] ?? '').trim())
   const numeric: number[] = []
   for (let i = 0; i < width; i++) {
@@ -303,20 +357,27 @@ function guessColumns(rows: string[][]): CsvColumns | null {
   const cents = (row: number, column: number) => Math.round((parseMoney(cells(column)[row]) ?? 0) * 100)
   const proven = amountProvenByBalance(full, cents, dataRows.length)
   let amount = proven?.amount
+  let unsure = false
+  let balances = proven ? [proven.balance] : []
 
   if (amount === undefined) {
     // Without that proof, only one column may hold money. A column of whole
     // unsigned numbers that is blank in some rows is a check number.
     const money = numeric.filter(i => cells(i).some(c => LOOKS_LIKE_MONEY.test(c)))
     const others = numeric.filter(i => !money.includes(i))
-    if (money.length !== 1 || others.length > 1 || others.some(i => full.includes(i))) return null
-    amount = money[0]
+    unsure = money.length !== 1 || others.length > 1 || others.some(i => full.includes(i))
+    // If a column with gaps comes first, it may be the first of two, for debit and credit.
+    amount = unsure ? [...money, ...full].find(i => full.includes(i) && !money.some(m => m < i)) : money[0]
+    if (amount === undefined) return null
+    // Another column with money may be the balance. Rows that do not follow it are then listed.
+    balances = money.filter(i => i !== amount)
   }
 
   const text = dataRows[0].findIndex((c, i) => i !== date && !numeric.includes(i) && /[a-z]/i.test(c))
   return {
     dates: [date],
     description: text >= 0 ? text : null,
+    texts: text >= 0 ? [text] : [],
     amount,
     debit: null,
     credit: null,
@@ -324,8 +385,9 @@ function guessColumns(rows: string[][]): CsvColumns | null {
     labels: [],
     signs: [],
     notLabels: [],
-    balances: proven ? [proven.balance] : [],
+    balances,
     accounts: [],
+    unsure,
   }
 }
 
@@ -336,16 +398,37 @@ function splitNumberAt(row: string[], i: number): boolean {
 }
 
 /**
- * Put a row back in line with its heading when a comma in the description was
- * not quoted. Returns null when the extra comma may be inside the amount.
+ * Put a row with more cells than its heading back in line. The extra comma is at the end,
+ * in a description without quotes, or in a number. If it may be in a number, or if the
+ * description would hold a number, a person has to look at the row. Null: nothing fits.
  */
-function alignRow(row: string[], width: number, description: number | null): string[] | null {
-  const extra = row.length - width
-  if (extra <= 0 || row.slice(width).every(c => !c.trim())) return row
-  if (description === null) return null
-  const parts = row.slice(description, description + extra + 1)
-  if (parts.slice(1).some(p => parseMoney(p) !== null) || row.some((_, i) => splitNumberAt(row, i))) return null
-  return [...row.slice(0, description), parts.join(','), ...row.slice(description + extra + 1)]
+function alignRow(row: string[], width: number, columns: CsvColumns): { fields: string[]; check?: string } | null {
+  const readable = (fields: string[]) => readAmount(fields, columns) !== 'unreadable'
+  if (row.length <= width || (row.slice(width).every(c => !c.trim()) && readable(row))) return { fields: row }
+
+  for (const i of row.keys()) {
+    if (!splitNumberAt(row, i)) continue
+    const whole = alignRow([...row.slice(0, i), `${row[i].trim()},${row[i + 1].trim()}`, ...row.slice(i + 2)], width, columns)
+    if (whole && readable(whole.fields)) return { ...whole, check: 'may have been cut at a thousands comma, which was put back' }
+  }
+
+  const fields = joinDescription(row, width, columns, readable)
+  if (!fields) return null
+  const text = fields[columns.description!].split(',').slice(1)
+  return { fields, check: text.some(p => parseMoney(p) !== null) ? 'has a number in its description, or an amount in the wrong column' : undefined }
+}
+
+/** The row if the extra comma is in the description. Null when its amounts do not fit then. */
+function joinDescription(row: string[], width: number, columns: CsvColumns, fits: (fields: string[]) => boolean): string[] | null {
+  if (columns.description === null) return null
+  const start = columns.description
+  // Blank cells at the end are not part of the description
+  const filled = row.length - [...row].reverse().findIndex(c => c.trim())
+  for (let extra = Math.max(filled - width, 1); extra <= row.length - width; extra++) {
+    const fields = [...row.slice(0, start), row.slice(start, start + extra + 1).join(','), ...row.slice(start + extra + 1)]
+    if (fits(fields)) return fields
+  }
+  return null
 }
 
 /** Signed amount for one row: null = no amount in this row, 'unreadable' = could not be read. */
@@ -378,9 +461,13 @@ interface SectionRow {
   fields: string[]
   /** The row has more cells than the heading, all of them blank. */
   tooLong: boolean
+  /** It has more cells than most rows, and would say something else with a comma in its description. */
+  ambiguous: boolean
   /** The row says itself that it states a balance or a total. */
   statesBalance: boolean
   transaction: CsvParsedTransaction | null
+  /** Why a person has to look at this row. */
+  check?: string
 }
 
 type Direction = 'debit' | 'credit'
@@ -411,10 +498,9 @@ function readLabels(rows: SectionRow[], columns: CsvColumns) {
     ...columns.dates, ...columns.notLabels, ...columns.balances, ...columns.accounts,
     columns.amount, columns.debit, columns.credit,
   ]
-  const width = Math.max(...rows.map(r => r.fields.length))
+  const width = rows.reduce((w, r) => Math.max(w, r.fields.length), 0)
   const labels: Array<Array<Direction | null>> = []
   const hints: Array<Array<Direction | null>> = []
-  let found = false
 
   for (let i = 0; i < width; i++) {
     if (taken.includes(i)) continue
@@ -425,12 +511,8 @@ function readLabels(rows: SectionRow[], columns: CsvColumns) {
     const has = (v: Direction | 'other') => values.includes(v)
     const announced = columns.labels.includes(i)
     const directions = values.map(v => (v === 'other' ? null : v))
-    if (!has('debit') && !has('credit')) {
-      if (announced && has('other')) found = true
-      continue
-    }
+    if (!has('debit') && !has('credit')) continue
     if (i === columns.description && !announced) continue
-    found = true
     if (announced || (has('debit') && has('credit') && !has('other'))) labels.push(directions)
     // A letter among other codes says nothing. A whole word may.
     else hints.push(directions.map((v, row) => (normalizeHeading(cells[row]).length > 1 ? v : null)))
@@ -444,8 +526,6 @@ function readLabels(rows: SectionRow[], columns: CsvColumns) {
       /** Everything said about this row, also by columns that are no clear label. */
       hint: hinted.size === 1 ? [...hinted][0] : null,
       conflict: hinted.size > 1,
-      /** Some column in this file has labels, so a row without one is not clear. */
-      expected: found,
     }
   })
 }
@@ -453,14 +533,14 @@ function readLabels(rows: SectionRow[], columns: CsvColumns) {
 interface BalanceMatch {
   /** Rows whose amount the balance confirms. */
   confirmed: SectionRow[]
+  /** Rows whose balance leads to a confirmed one. */
+  anchors: SectionRow[]
   /** Rows where the balance moved by something else. */
   broken: SectionRow[]
   /** Rows with money that is not in any balance, such as pending ones. */
   outside: SectionRow[]
   compared: number
   breaks: number
-  /** Breaks where the balance moved by exactly the amount, but the other way. */
-  opposite: number
 }
 
 const toCents = (n: number) => Math.round(n * 100)
@@ -469,32 +549,36 @@ const hasMoney = (r: SectionRow) => r.transaction !== null && r.transaction.amou
 /** Walk through rows in the order given, comparing each known balance with the one before. */
 function followBalance(rows: SectionRow[], balanceOf: (r: SectionRow) => number | null): BalanceMatch {
   const sum = (rs: SectionRow[]) => rs.reduce((total, r) => total + toCents(r.transaction?.amount ?? 0), 0)
-  const match: BalanceMatch = { confirmed: [], broken: [], outside: [], compared: 0, breaks: 0, opposite: 0 }
-  let previous: number | null = null
+  const match: BalanceMatch = { confirmed: [], anchors: [], broken: [], outside: [], compared: 0, breaks: 0 }
+  const addTo = (list: SectionRow[], more: SectionRow[]) => more.forEach(r => list.push(r))
+  let previous: { row: SectionRow; cents: number } | null = null
   let waiting: SectionRow[] = []
 
-  for (const row of rows) {
+  rows.forEach((row, i) => {
     waiting.push(row)
     const balance = balanceOf(row)
-    if (balance === null) continue
+    if (balance === null) return
+    // Some banks write the balance at the end of the day on every row of that day.
+    const next = rows[i + 1]
+    if (next && hasMoney(next) && balanceOf(next) === balance && next.transaction?.date === row.transaction?.date) return
     if (previous !== null) {
-      const change = toCents(balance) - previous
+      const change = toCents(balance) - previous.cents
       match.compared++
       // Rows without a balance are usually part of the next one, but pending rows are not.
-      if (change === sum(waiting)) match.confirmed.push(...waiting)
-      else if (change === sum([row])) {
-        match.confirmed.push(row)
-        match.outside.push(...waiting.slice(0, -1).filter(hasMoney))
+      if (change === sum(waiting) || change === sum([row])) {
+        match.anchors.push(previous.row)
+        const own = change === sum(waiting) ? waiting : [row]
+        addTo(match.confirmed, own)
+        if (own !== waiting) addTo(match.outside, waiting.slice(0, -1).filter(hasMoney))
       } else {
         match.breaks++
-        match.broken.push(...waiting)
-        if (change === -sum(waiting) || change === -sum([row])) match.opposite++
+        addTo(match.broken, waiting)
       }
     }
-    previous = toCents(balance)
+    previous = { row, cents: toCents(balance) }
     waiting = []
-  }
-  if (match.compared > 0) match.outside.push(...waiting.filter(hasMoney))
+  })
+  if (match.compared > 0) addTo(match.outside, waiting.filter(hasMoney))
   return match
 }
 
@@ -513,77 +597,94 @@ function dateOrder(rows: SectionRow[]): 'up' | 'down' | null {
   return known.length > 0 && known[0] !== 'none' && known.every(d => d === known[0]) ? known[0] : null
 }
 
+/** Rows of one account under one heading, and what its running balance shows. */
+interface Group {
+  name: string
+  rows: SectionRow[]
+  /** It shows that plus is money in. */
+  directed: boolean
+  /** It moves the other way than the amounts, like the balance of a card or loan. */
+  opposite: boolean
+}
+
 /**
- * Compare the amounts with the running balance, in the order of the dates, or in both
- * orders when the dates do not show it.
- *  - disagrees: a balance moved exactly the other way, or more than one in ten does
- *    not follow. Then the file is refused.
- *  - unexplained: fewer rows do not follow. Exports can leave rows out, so a person has
- *    to look at them.
- *  - explained: the balance confirms these. On a card the balance may be what is owed,
- *    so there it confirms the numbers, but not which way the money went.
+ * Compare the amounts with the running balance of each account, in the order of the
+ * dates, or in both orders when the dates do not show it. A balance may also be what is
+ * owed: then it moves the other way, and confirms the numbers but not the direction.
+ * Rows that do not follow are listed for a person to look at, whatever their number:
+ * exports leave rows out, or sort the rows of one day differently.
  */
-function checkBalance(rows: SectionRow[], columns: CsvColumns, card: boolean) {
+function checkBalance(rows: SectionRow[], columns: CsvColumns, isCard: (group: SectionRow[]) => boolean) {
   const result = {
-    disagrees: false,
+    groups: [] as Group[],
+    /** The balance confirms the amount of these. */
     explained: new Set<SectionRow>(),
+    /** It also moves the same way as these. */
+    sameWay: new Set<SectionRow>(),
+    /** The balance of these leads to a confirmed one, so it is a real balance. */
+    anchored: new Set<SectionRow>(),
     unexplained: new Map<SectionRow, string>(),
-    /** Rows of an account whose balance also shows which way the money went. */
-    directed: new Set<SectionRow>(),
   }
-  const groups = new Map<string, SectionRow[]>()
+  const accounts = new Map<string, SectionRow[]>()
   for (const row of rows) {
-    const key = columns.accounts.map(i => (row.fields[i] ?? '').trim()).join('|')
-    const group = groups.get(key)
-    if (group) group.push(row)
-    else groups.set(key, [row])
+    const key = columns.accounts.map(i => (row.fields[i] ?? '').trim()).filter(Boolean).join(' ')
+    const own = accounts.get(key)
+    if (own) own.push(row)
+    else accounts.set(key, [row])
   }
 
-  for (const group of groups.values()) {
-    const newestFirst = [...group].reverse()
+  for (const [account, rows] of accounts) {
+    const group: Group = {
+      name: account ? `Account ${account}` : `Rows ${rows[0].row} to ${rows[rows.length - 1].row}`,
+      rows, directed: false, opposite: false,
+    }
+    result.groups.push(group)
+    const newestFirst = [...rows].reverse()
     // An opening balance may stand on top of a list that is newest first.
     const reversed = [newestFirst, newestFirst.filter(r => !r.statesBalance)]
-    const order = dateOrder(group)
-    const orders = order === 'up' ? [group] : order === 'down' ? reversed : [group, ...reversed]
-    const matches: Array<BalanceMatch & { certain: boolean }> = []
+    const order = dateOrder(rows)
+    const orders = order === 'up' ? [rows] : order === 'down' ? reversed : [rows, ...reversed]
+    const tried: Array<BalanceMatch & { column: number; sign: number }> = []
     for (const column of columns.balances) {
       const text = (r: SectionRow) => (r.fields[column] ?? '').trim()
-      for (const r of group) {
-        if (/\d/.test(text(r)) && parseMoney(text(r)) === null) result.unexplained.set(r, 'has a balance that could not be read')
+      const balances = new Map(rows.map(r => [r, parseMoney(text(r))]))
+      for (const [r, balance] of balances) {
+        if (balance === null && /\d/.test(text(r))) result.unexplained.set(r, 'has a balance that could not be read')
       }
-      for (const sign of card ? [1, -1] : [1]) {
+      const known = rows.filter(r => r.transaction).map(r => balances.get(r) ?? null).filter(b => b !== null)
+      if (known.length === 0) continue
+      // The same balance on every row is the balance of the day, not a running one.
+      // Together with an opening or closing balance it still shows how much moved.
+      if (known.length > 1 && new Set(known).size === 1) {
+        const stated = rows.filter(r => r.statesBalance && (balances.get(r) ?? null) !== null)
+        const moved = rows.reduce((total, r) => total + toCents(r.transaction?.amount ?? 0), 0)
+        const change = (r: SectionRow) => toCents(known[0]) - toCents(balances.get(r)!)
+        if (stated.length > 0 && !stated.some(r => Math.abs(change(r)) === Math.abs(moved))) {
+          result.unexplained.set(stated[0], 'does not fit the amounts and the balance in the other rows')
+        }
+        continue
+      }
+      for (const sign of [1, -1]) {
         const balanceOf = (r: SectionRow) => {
-          const balance = parseMoney(text(r))
+          const balance = balances.get(r) ?? null
           return balance === null ? null : balance * sign
         }
-        const known = group.filter(r => r.transaction).map(balanceOf).filter(b => b !== null)
-        if (known.length === 0) continue
-        // The same balance on every row is the balance of the day, not a running one.
-        // Together with an opening balance it still shows how much moved.
-        if (known.length > 1 && new Set(known).size === 1) {
-          const others = group.filter(r => r.statesBalance && ![null, known[0]].includes(balanceOf(r)))
-          const moved = group.reduce((total, r) => total + toCents(r.transaction?.amount ?? 0), 0)
-          const change = others.length === 1 ? toCents(known[0]) - toCents(balanceOf(others[0])!) : moved
-          if (change !== moved && !(card && change === -moved)) result.unexplained.set(others[0], 'does not fit the amounts')
-          continue
-        }
-        const tried = orders.map(o => followBalance(o, balanceOf))
-        const best = tried.reduce((a, b) => (b.breaks < a.breaks || (b.breaks === a.breaks && b.outside.length < a.outside.length) ? b : a))
-        // Equal amounts can fit one way in file order, and the other way newest first.
-        matches.push({ ...best, certain: !tried.some(t => t.compared > 0 && t.opposite === t.compared) })
+        tried.push(...orders.map(o => ({ ...followBalance(o, balanceOf), column, sign })).filter(t => t.compared > 0))
       }
     }
-    if (matches.length === 0) continue
-    const good = matches.filter(m => m.opposite === 0 && m.breaks * 10 <= m.compared)
-    if (good.length === 0) {
-      result.disagrees = true
-      continue
-    }
-    const best = good.reduce((a, b) => (b.breaks < a.breaks ? b : a))
-    if (best.certain) best.confirmed.forEach(r => result.explained.add(r))
-    if (best.certain && !card && best.confirmed.some(hasMoney)) group.forEach(r => result.directed.add(r))
-    for (const r of best.broken) result.unexplained.set(r, 'does not fit the running balance')
-    for (const r of best.outside) result.unexplained.set(r, 'is not part of the running balance')
+    if (tried.length === 0) continue
+    const best = tried.reduce((a, b) => (b.breaks < a.breaks || (b.breaks === a.breaks && b.outside.length < a.outside.length) ? b : a))
+    best.broken.forEach(r => result.unexplained.set(r, 'does not fit the running balance'))
+    best.outside.forEach(r => result.unexplained.set(r, 'is not part of the running balance'))
+    // More than one in ten: then it is no proof for the others either
+    if (best.breaks * 10 > best.compared || !best.confirmed.some(hasMoney)) continue
+    best.confirmed.forEach(r => result.explained.add(r))
+    if (best.sign === 1) best.confirmed.forEach(r => result.sameWay.add(r))
+    best.anchors.forEach(r => result.anchored.add(r))
+    // Equal amounts can fit one way in file order, and the other way newest first.
+    const either = tried.some(t => t.column === best.column && t.sign !== best.sign && t.breaks === 0)
+    group.directed = best.sign === 1 && !either && !isCard(rows)
+    group.opposite = best.sign === -1 && !either && !isCard(rows)
   }
   return result
 }
@@ -591,8 +692,7 @@ function checkBalance(rows: SectionRow[], columns: CsvColumns, card: boolean) {
 /** What came out of one section: a reason to refuse it, or what a person has to confirm. */
 interface Settled {
   refused: string | null
-  /** Transactions for which only plus and minus show the direction. */
-  asked: CsvParsedTransaction[]
+  lists: Array<Omit<CsvList, 'rows' | 'switched'> & { transactions: CsvParsedTransaction[] }>
   rows: CsvReviewRow[]
 }
 
@@ -602,25 +702,28 @@ interface Settled {
  *  - A plus, minus, brackets, DR or CR decides. A label must not say the opposite.
  *  - An amount without a sign is money in when others have a minus. When others only
  *    have a plus, or nothing has a sign, its label decides.
- *  - Without signs and labels, the running balance has to confirm every amount.
- *  - Signs alone are an assumption: card exports often write purchases without a minus.
- * Nothing that does not fit is dropped: it is refused, or a person has to look at it.
+ *  - Without words, the direction is an assumption: card exports often write purchases
+ *    without a minus. If the running balance fits, it is used and can be switched.
+ *    If not, a person is asked first.
+ * Words that contradict each other are refused. Other rows that do not fit are never
+ * dropped: a person has to look at them.
  */
 function settleSection(rows: SectionRow[], columns: CsvColumns, cardFile: boolean): Settled {
-  const refuse = (refused: string): Settled => ({ refused, asked: [], rows: [] })
+  const refuse = (refused: string): Settled => ({ refused, lists: [], rows: [] })
   const paid = rows.filter(hasMoney)
-  const inCardColumn = (r: SectionRow) => columns.notLabels.some(i => namesCard(r.fields[i] ?? ''))
-  const card = cardFile || paid.some(r => inCardColumn(r) || r.fields.some((c, i) => i !== columns.description && /^(credit|charge) card$/i.test(c.trim())))
-  const unconfirmed: SectionRow[] = []
+  const isCard = (group: SectionRow[]) => cardFile || group.some(r => hasMoney(r) && r.fields.some((c, i) =>
+    !columns.texts.includes(i) && (columns.notLabels.includes(i) ? namesCard(c) : namesCard(c, CARD_LABEL))))
+  const checks = new Map(rows.filter(r => r.check).map(r => [r, r.check!]))
   const amountText = (r: SectionRow) => (r.fields[columns.amount ?? -1] ?? '').trim()
-  let shownByWords = columns.amount === null || paid.length === 0
+  let shownBy: CsvList['shownBy'] = 'words'
 
   if (columns.amount === null) {
     // One column may write every debit with a minus. A minus on only some debits, or on
-    // a credit, is a correction or a mistake, so the running balance has to confirm it.
+    // a credit, is a correction or a mistake.
     const money = (r: SectionRow, i: number | null) => parseMoney(r.fields[i ?? -1] ?? '') ?? 0
     const mixed = paid.some(r => money(r, columns.debit) > 0)
-    unconfirmed.push(...paid.filter(r => (mixed && money(r, columns.debit) < 0) || money(r, columns.credit) < 0))
+    paid.filter(r => (mixed && money(r, columns.debit) < 0) || money(r, columns.credit) < 0)
+      .forEach(r => checks.set(r, 'has a minus in its debit or credit column'))
     const labels = readLabels(paid, columns)
     const against = paid.filter((r, i) => {
       const { hint, conflict } = labels[i]
@@ -634,51 +737,54 @@ function settleSection(rows: SectionRow[], columns: CsvColumns, cardFile: boolea
     const minus = paid.some(r => r.transaction!.amount < 0)
     const plus = paid.some(isPlus)
     const labels = readLabels(paid, columns)
+    const anyLabel = labels.some(l => l.label !== null)
     let against = 0
-    let doubts = 0
     paid.forEach((row, i) => {
       const transaction = row.transaction!
-      const { label, hint, conflict, expected } = labels[i]
+      const { label, hint, conflict } = labels[i]
       const signed = transaction.amount < 0 || isPlus(row) || (minus && !plus)
       if (conflict) against++
       else if (signed) {
-        if (hint !== null && (hint === 'debit') !== (transaction.amount < 0)) against++
+        if (hint !== null && (hint === 'debit') !== (transaction.amount < 0)) {
+          if (label !== null) against++
+          else checks.set(row, `says "${hint}" in another column`)
+        }
       } else if (label !== null) {
         if (label === 'debit') transaction.amount = -transaction.amount
-      } else if (expected || plus) doubts++
-      else unconfirmed.push(row)
+      } else if (anyLabel || plus) checks.set(row, 'does not say whether it is debit or credit, and was counted as money in')
     })
     if (against > 0) return refuse(conflicting(against))
-    if (doubts > 0) return refuse(`Could not tell whether ${rowCount(doubts)} are debit or credit, so no totals are shown.`)
-    shownByWords = labels.some(l => l.label !== null) || paid.some(r => /(dr|cr)\s*$/i.test(amountText(r)))
+    if (!anyLabel && !paid.some(r => /(dr|cr)\s*$/i.test(amountText(r)))) shownBy = minus || plus ? 'signs' : 'nothing'
   }
 
-  const balance = checkBalance(rows, columns, card)
-  const cut = paid.filter(r => mayBeSplit(r, rows, columns) && !balance.explained.has(r))
-  if (cut.length > 0) {
-    return refuse(`An amount in ${rowCount(cut.length)} may be cut in two at its thousands comma (row ${cut[0].row}), so no totals are shown.`)
+  const balance = checkBalance(rows, columns, isCard)
+  const toCheck = balance.unexplained
+  if (shownBy === 'nothing') {
+    balance.groups.filter(g => g.directed).forEach(g => g.rows.filter(hasMoney).forEach(r => checks.set(r, 'has no plus or minus, and was counted as money in')))
   }
-  if (balance.disagrees) return refuse('The amounts do not match the running balance in this file, so no totals are shown.')
-  if (unconfirmed.some(r => !balance.directed.has(r) || !balance.explained.has(r))) {
-    return refuse(columns.amount === null
-      ? 'Some debits or credits have a minus sign and others do not, so no totals are shown.'
-      : 'The amounts have no plus or minus sign, and nothing else says which are debit or credit, so no totals are shown.')
-  }
-
-  const asked = shownByWords ? [] : paid.filter(r => !balance.directed.has(r))
-  if (asked.length > 0 && paid.some(inCardColumn) && paid.some(r => !inCardColumn(r) && columns.accounts.some(i => (r.fields[i] ?? '').trim()))) {
-    return refuse(MIXED)
-  }
-
+  // The balance can settle what a row alone leaves open
+  for (const [r, why] of checks) if (r.check || !balance.sameWay.has(r)) toCheck.set(r, why)
   for (const r of rows) {
-    if (!r.transaction && !r.statesBalance && !balance.explained.has(r) && !balance.unexplained.has(r)) {
-      balance.unexplained.set(r, 'has no amount')
-    }
+    if (r.ambiguous && !balance.explained.has(r) && !balance.anchored.has(r)) toCheck.set(r, 'has more cells than the other rows, so its amount may be in the wrong column')
   }
+  for (const r of cutRows(rows, columns)) {
+    if (!balance.explained.has(r) && !balance.anchored.has(r)) toCheck.set(r, 'may have lost part of its amount at the thousands comma')
+  }
+  for (const r of rows) {
+    if (!r.transaction && !r.statesBalance && !balance.explained.has(r) && !toCheck.has(r)) toCheck.set(r, 'has no amount')
+  }
+  if (columns.unsure && paid.length > 0) {
+    toCheck.set(paid[0], `and all others: no heading says which column is the amount, so column ${columns.amount! + 1} was used`)
+  }
+
   return {
     refused: null,
-    asked: asked.map(r => r.transaction!),
-    rows: [...balance.unexplained].map(([r, why]) => ({
+    lists: balance.groups.flatMap(g => {
+      const transactions = g.rows.filter(hasMoney).map(r => r.transaction!)
+      const open = shownBy === 'words' ? g.opposite : true
+      return open && transactions.length > 0 ? [{ name: g.name, shownBy, asked: !g.directed, transactions }] : []
+    }),
+    rows: [...toCheck].map(([r, why]) => ({
       row: r.row,
       date: columns.dates.map(d => (r.fields[d] ?? '').trim()).find(isDate) ?? '',
       description: columns.description === null ? '' : (r.fields[columns.description] ?? '').trim(),
@@ -687,9 +793,6 @@ function settleSection(rows: SectionRow[], columns: CsvColumns, cardFile: boolea
     })),
   }
 }
-
-/** A card and a bank account, or two different lists, may use plus and minus in opposite ways. */
-const MIXED = 'This file holds more than one account or list, and plus and minus may not mean the same in each, so no totals are shown. Please export them one by one.'
 
 const hasPlus = (text: string) => /^[$£€\s]*\+|cr\s*$/i.test(text)
 
@@ -712,19 +815,18 @@ function conflicting(n: number): string {
 }
 
 /**
- * Could the amount of this row have lost its thousands comma to the next column?
- * Not when this column has whole amounts, or when every row has the same extra cell.
+ * Rows whose amount may have lost its thousands comma to the next column. Not when this
+ * column has whole amounts, or when every row has the same extra cell.
  */
-function mayBeSplit(row: SectionRow, rows: SectionRow[], columns: CsvColumns): boolean {
-  if (row.tooLong && !rows.every(r => r.tooLong)) return row.fields.some((_, i) => splitNumberAt(row.fields, i))
-  return [columns.amount, columns.debit, columns.credit].some(i => {
-    if (i === null || !splitNumberAt(row.fields, i)) return false
-    const others = rows
-      .filter(r => hasMoney(r) && !splitNumberAt(r.fields, i))
-      .map(r => (r.fields[i] ?? '').trim())
-      .filter(Boolean)
+function cutRows(rows: SectionRow[], columns: CsvColumns): SectionRow[] {
+  const everyRowTooLong = rows.every(r => r.tooLong)
+  const suspicious = [columns.amount, columns.debit, columns.credit].filter(i => i !== null).filter(i => {
+    const others = rows.filter(r => hasMoney(r) && !splitNumberAt(r.fields, i)).map(r => (r.fields[i] ?? '').trim()).filter(Boolean)
     return others.length === 0 || others.some(c => c.includes('.'))
   })
+  return rows.filter(r => hasMoney(r) && (r.tooLong && !everyRowTooLong
+    ? r.fields.some((_, i) => splitNumberAt(r.fields, i))
+    : suspicious.some(i => splitNumberAt(r.fields, i))))
 }
 
 // ─── DATES ────────────────────────────────────────────────────────────────
@@ -813,9 +915,10 @@ function refuse(problem: string): CsvStatementSummary {
   return { ...emptyCsvSummary(), problem }
 }
 
-const CARD = /\bcard(s|member|holder)?\b|\b(visa|master ?card|amex|american express|line of credit|credit line|loan)\b/i
+const CARD_LABEL = /\b(credit card|card statement|visa|master ?card|amex|american express)\b/i
+const CARD = new RegExp(`${CARD_LABEL.source}|\\bcard(s|member|holder)?\\b|\\b(line of credit|credit line|loan)\\b`, 'i')
 /** A card or loan, where the balance is often what is owed. A debit card belongs to a bank account. */
-const namesCard = (cell: string) => CARD.test(cell.replace(/\b((visa|master ?card) )?debit( cards?)?\b/gi, ''))
+const namesCard = (cell: string, words = CARD) => words.test(cell.replace(/\b((visa|master ?card) )?debit( cards?)?\b/gi, ''))
 
 /** Descriptions that card statements use for a payment to the card. */
 const PAID_TO_CARD = /\b(payment|pymt|pmt)\b.*\bthank you\b|^(autopay|automatic payment)\b/i
@@ -857,8 +960,11 @@ export function parseCSVText(text: string, { card = false } = {}): CsvStatementS
     // A row of words directly above the first dated row is a heading we do not know.
     firstRow = rows.findIndex(row => row.some(isDate))
     const above = firstRow > 0 ? rows[firstRow - 1].filter(c => c.trim()) : []
-    const unknownHeading = above.length >= 2 && above.every(c => parseMoney(c) === null)
-    columns = firstRow >= 0 && !unknownHeading ? guessColumns(rows.slice(firstRow)) : null
+    const unknownHeading = above.length >= 2 && above.every(c => parseMoney(c) === null) &&
+      records[firstRow].row - records[firstRow - 1].row === 1
+    columns = firstRow >= 0 ? guessColumns(rows.slice(firstRow)) : null
+    // With a heading we do not know, only one column may be the amount, and a person has to check it.
+    if (columns && unknownHeading) columns = columns.unsure ? null : { ...columns, unsure: true }
     if (!columns) {
       const seen = unknownHeading ? ` Columns found: ${above.map(c => c.trim()).join(', ')}.` : ''
       return refuse(
@@ -868,19 +974,17 @@ export function parseCSVText(text: string, { card = false } = {}): CsvStatementS
   }
   if (!columns) return emptyCsvSummary()
 
-  // The lines above the list, headings, and lines without a date between or below the rows
-  const top = headingIdx >= 0 ? headingIdx : firstRow
-  const isCard = card || rows.some((row, i) =>
-    ((i < top || !row.some(isDate)) && row.some(namesCard)) || (i >= firstRow && row.some(c => PAID_TO_CARD.test(c.trim()))))
+  // The lines above the list, its headings, and the rows that are no transaction
+  const top = headingIdx >= 0 ? headingIdx + 1 : firstRow
+  let isCard = card || rows.slice(0, top).some(row => row.some(c => namesCard(c)))
 
   const transactions: CsvParsedTransaction[] = []
-  const settled: Settled[] = []
-  let section: SectionRow[] = []
+  const sections: Array<{ rows: SectionRow[]; columns: CsvColumns }> = [{ rows: [], columns }]
   let unreadable = 0
-  let undated = 0
-  let maybeBalance = 0
-  const headings = new Set([(heading ?? []).map(normalizeHeading).join()])
-  let namesAccount = false
+  const lengths = new Map<number, number>()
+  for (const row of rows.slice(firstRow)) lengths.set(row.length, (lengths.get(row.length) ?? 0) + 1)
+  const usual = [...lengths].reduce((a, b) => (b[1] > a[1] || (b[1] === a[1] && b[0] < a[0]) ? b : a), [0, 0])[0]
+  const hasAmount = (fields: string[]) => typeof readAmount(fields, columns!) === 'number' && readAmount(fields, columns!) !== 0
 
   for (let i = firstRow; i < rows.length; i++) {
     if (looksLikeHeading(rows[i], heading) || (readHeading(rows[i]) && !rows[i].some(isDate))) {
@@ -890,48 +994,53 @@ export function parseCSVText(text: string, { card = false } = {}): CsvStatementS
           `A second heading could not be understood, so no totals are shown. Columns found: ${rows[i].map(c => c.trim()).filter(Boolean).join(', ')}.`,
         )
       }
-      settled.push(settleSection(section, columns, isCard))
-      section = []
       heading = rows[i]
-      headings.add(heading.map(normalizeHeading).join())
       columns = next
+      sections.push({ rows: [], columns })
+      isCard ||= heading.some(c => namesCard(c))
       continue
     }
 
-    if (!rows[i].some(isDate) && rows[i].some(c => namesCard(c) || /\b(account|acct|checking|savings)\b/i.test(c))) namesAccount = true
-
-    const fields = alignRow(rows[i], heading ? heading.length : rows[i].length, columns.description)
-    if (!fields) {
+    const aligned = alignRow(rows[i], heading ? heading.length : rows[i].length, columns)
+    if (!aligned) {
       unreadable++
       continue
     }
 
+    const { fields } = aligned
     const amount = readAmount(fields, columns)
-    const add = (transaction: CsvParsedTransaction | null, statesBalance = false) => section.push({
-      row: records[i].row, fields, tooLong: heading !== null && rows[i].length > heading.length, statesBalance, transaction,
-    })
+    const add = (transaction: CsvParsedTransaction | null, { statesBalance = false, check }: { statesBalance?: boolean; check?: string } = {}) => {
+      sections[sections.length - 1].rows.push({
+        row: records[i].row, fields, tooLong: heading !== null && rows[i].length > heading.length,
+        ambiguous: heading !== null && fields === rows[i] && rows[i].length > Math.max(heading.length, usual) &&
+          joinDescription(rows[i], heading.length, columns!, hasAmount) !== null,
+        statesBalance, transaction, check: check ?? aligned.check,
+      })
+    }
     const dateIdx = columns.dates.find(d => isDate(fields[d] ?? ''))
     const labels = columns.description === null || dateIdx === undefined ? fields : [fields[columns.description] ?? '']
     if (labels.some(c => labelKind(c) === 'balance')) {
-      add(null, true)
+      isCard ||= rows[i].some(c => namesCard(c))
+      add(null, { statesBalance: true })
       continue
     }
     if (dateIdx === undefined) {
+      isCard ||= rows[i].some(c => namesCard(c))
       const isTotal = /^(sub ?|grand )?totals?\b/.test(normalizeHeading(fields.find(c => c.trim()) ?? ''))
-      if (typeof amount === 'number' && amount !== 0 && !isTotal) undated++
+      if (typeof amount === 'number' && amount !== 0 && !isTotal) add(null, { check: `has an amount (${amount.toFixed(2)}) but no date, so it is not counted` })
       continue
     }
     if (amount === null) {
-      // A row that stops before the amount is broken. A blank amount may be a note.
-      if (heading && fields.length < heading.length && fields.length > 1) unreadable++
-      else add(null)
+      isCard ||= rows[i].some(c => namesCard(c))
+      add(null)
       continue
     }
     if (amount === 'unreadable') {
       unreadable++
       continue
     }
-    if (amount !== 0 && labels.some(c => labelKind(c) === 'unclear')) maybeBalance++
+    const maybeBalance = amount !== 0 && labels.some(c => labelKind(c) === 'unclear')
+    isCard ||= rows[i].some(c => PAID_TO_CARD.test(c.trim()))
 
     const description = columns.description === null
       ? ''
@@ -944,50 +1053,47 @@ export function parseCSVText(text: string, { card = false } = {}): CsvStatementS
       raw: records[i].raw,
     }
     transactions.push(transaction)
-    add(transaction)
+    add(transaction, { check: maybeBalance ? 'may state a balance, and was counted as a payment' : undefined })
   }
-  settled.push(settleSection(section, columns, isCard))
 
   if (unreadable > 0) {
     return refuse(`Could not read the amount in ${rowCount(unreadable)}, so no totals are shown.`)
   }
-  if (undated > 0) {
-    return refuse(`Could not read the date in ${rowCount(undated)}, so no totals are shown.`)
-  }
-  if (maybeBalance > 0) {
-    return refuse(`Could not tell whether ${rowCount(maybeBalance)} state a balance or a payment, so no totals are shown.`)
-  }
+  const settled = sections.map(s => settleSection(s.rows, s.columns, isCard))
   const refused = settled.find(s => s.refused !== null)?.refused
   if (refused) return refuse(refused)
 
-  // One answer about plus and minus has to be right for every list it is used for
-  if (settled.filter(s => s.asked.length > 0).length > 1 && (headings.size > 1 || namesAccount)) return refuse(MIXED)
-
-  const period = settleDates(transactions)
-  const summarize = (transactions: CsvParsedTransaction[]): CsvStatementSummary => ({
+  const place = new Map(transactions.map((t, i) => [t, i]))
+  const lists: CsvList[] = settled.flatMap(s => s.lists).map(({ transactions: own, ...list }) =>
+    ({ ...list, rows: own.map(t => place.get(t)!), switched: false }))
+  const reading: CsvStatementSummary = {
     ...emptyCsvSummary(),
     transactions,
-    ...period,
-    totalDebits: round2(transactions.reduce((s, t) => s + Math.max(-t.amount, 0), 0)),
-    totalCredits: round2(transactions.reduce((s, t) => s + Math.max(t.amount, 0), 0)),
-  })
-  const reading = summarize(transactions)
+    ...settleDates(transactions),
+    ...totalsOf(transactions),
+    ...(lists.length > 0 && { lists }),
+  }
 
-  const asked = new Set(settled.flatMap(s => s.asked))
-  const direction = asked.size > 0
+  const direction = lists.some(l => l.asked)
   const toCheck = settled.flatMap(s => s.rows).sort((a, b) => a.row - b.row)
   if (!direction && toCheck.length === 0) return reading
-  const reversed = summarize(transactions.map(t => (asked.has(t) ? { ...t, amount: -t.amount } : t)))
-  return { ...refuse(reviewProblem(direction, toCheck)), review: { direction, rows: toCheck, reading, reversed } }
+  return { ...refuse(reviewProblem(lists, toCheck)), review: { direction, rows: toCheck, reading } }
+}
+
+/** Why the direction has to be confirmed. */
+export const WHY_ASKED: Record<CsvList['shownBy'], string> = {
+  signs: 'Only plus and minus signs say what is money in and money out, and some exports use them the other way round.',
+  nothing: 'Nothing in this file says which amounts are money in and which are money out.',
+  words: 'The balance in this file moves the other way than the debits and credits. That is normal for a card or loan, but not for a bank account.',
 }
 
 /** One text for places that cannot ask, such as the server. */
-function reviewProblem(direction: boolean, toCheck: CsvReviewRow[]): string {
+function reviewProblem(lists: CsvList[], toCheck: CsvReviewRow[]): string {
   const shown = toCheck.slice(0, 5).map(r =>
     `row ${r.row} (${[r.date, r.description, r.amount?.toFixed(2)].filter(Boolean).join(' ')}) ${r.why}`)
   const more = toCheck.length > shown.length ? `; and ${toCheck.length - shown.length} more` : ''
   return [
-    direction && 'Only plus and minus signs say what is money in and money out, and some exports use them the other way round.',
+    ...(['signs', 'nothing', 'words'] as const).map(by => lists.some(l => l.asked && l.shownBy === by) && WHY_ASKED[by]),
     toCheck.length > 0 && `${rowCount(toCheck.length)} must be checked: ${shown.join('; ')}${more}.`,
     'No totals are shown until a person confirms this.',
   ].filter(Boolean).join(' ')

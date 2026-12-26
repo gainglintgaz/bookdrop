@@ -3,7 +3,7 @@
 // Scanned image-only PDFs return empty transactions (honest — OCR is browser/Gemini path).
 
 import { supabaseAdmin } from './supabase.js'
-import { parseCSVText, confirmReading, isCsvFilename } from '../../src/lib/parse-csv-statement.js'
+import { parseCSVText, confirmReading, isCsvFilename, isOneQuestion } from '../../src/lib/parse-csv-statement.js'
 import {
   parseStatementFromLines,
   isPdfFilename,
@@ -165,7 +165,7 @@ export async function parseClientUploadsFromStorage(
       }
       let csv = parseCSVText(dl.text, { card: u.doc_type === 'credit_card' })
       // The answer settles only the direction. Rows to check still need a bookkeeper.
-      if (csv.review && csv.review.rows.length === 0 && u.amounts_confirmed) {
+      if (csv.review && isOneQuestion(csv.review) && u.amounts_confirmed) {
         csv = confirmReading(csv.review, u.amounts_confirmed)
       }
       out.push({

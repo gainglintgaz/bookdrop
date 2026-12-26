@@ -1,7 +1,7 @@
 // Asks a person to confirm amounts that a bank or card export leaves open.
 // The numbers are used only after an answer.
 
-import { confirmReading, type AmountAnswer, type CsvReview } from '@/lib/parse-csv-statement'
+import { confirmReading, WHY_ASKED, type AmountAnswer, type CsvReview } from '@/lib/parse-csv-statement'
 
 const dollars = (n: number) =>
   `$${Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
@@ -17,7 +17,13 @@ interface AmountQuestionProps {
 
 export function AmountQuestion({ filename, review, clientAnswer, onAnswer }: AmountQuestionProps) {
   // Only rows that the answer changes. Others in the file say themselves which way they went.
-  const transactions = review.reading.transactions.filter((t, i) => t.amount !== review.reversed.transactions[i].amount)
+  const asked = (review.reading.lists ?? []).filter(l => l.asked)
+  const transactions = asked.flatMap(l => l.rows.map(i => review.reading.transactions[i]))
+  const reasons = [...new Set(asked.map(l => l.shownBy))]
+  const only = reasons.length === 1 ? reasons[0] : null
+  const [asWritten, reversed] = only === 'signs' ? ['Minus is money out, plus is money in', 'Minus is money in, plus is money out']
+    : only === 'nothing' ? ['All of it is money in', 'All of it is money out']
+      : ['As written in the file', 'The other way round']
   const examples = [transactions.find(t => t.amount < 0), transactions.find(t => t.amount > 0)]
     .filter(t => t !== undefined)
 
@@ -62,14 +68,15 @@ export function AmountQuestion({ filename, review, clientAnswer, onAnswer }: Amo
       {review.direction ? (
         <>
           <p>
-            This file shows money in and money out only with plus and minus, and some banks and
-            cards use them the other way round. Compare with the statement: which one is right?
+            {reasons.map(r => WHY_ASKED[r]).join(' ')} Compare with the statement: which one is right?
+            {only === 'nothing' && ' If the file holds both, choose "I am not sure".'}
+            {asked.length > 1 && ` The answer is used for ${asked.length} lists or accounts in this file. You can switch each of them afterwards.`}
           </p>
           {clientAnswer && (
-            <p>Your client chose: {clientAnswer === 'as_written' ? 'minus is money out' : 'minus is money in'}.</p>
+            <p>Your client chose: {clientAnswer === 'as_written' ? asWritten : reversed}.</p>
           )}
-          {choice('as_written', 'Minus is money out, plus is money in')}
-          {choice('reversed', 'Minus is money in, plus is money out')}
+          {choice('as_written', asWritten)}
+          {choice('reversed', reversed)}
         </>
       ) : (
         choice('as_written', 'I checked these rows and they are right')

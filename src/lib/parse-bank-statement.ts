@@ -10,6 +10,7 @@ import {
   parseCSVText,
   TOTALS_NOTE,
   type AmountAnswer,
+  type CsvList,
   type CsvReview,
   type CsvStatementSummary,
 } from './parse-csv-statement'
@@ -107,6 +108,10 @@ export interface StatementSummary {
   totalCredits: number
   pageCount: number
   bankName: string | null
+  /** The file it was read from. Set for CSV files. */
+  filename?: string
+  /** CSV lists in which no words say what is money in and out. See readingNotes and switchList. */
+  lists?: CsvList[]
   // Type-specific details (populated when detected)
   creditCard?: CreditCardSummary
   payroll?: PayrollSummary
@@ -161,7 +166,7 @@ export async function parseCSVStatement(file: File, opts?: { card?: boolean }): 
   const csv = parseCSVText(await file.text(), opts)
   if (csv.review) throw new CsvNeedsReview(csv.problem, csv.review)
   if (csv.problem) throw new Error(csv.problem)
-  return statementFromCsv(csv)
+  return statementFromCsv(csv, file.name)
 }
 
 /** The numbers were read, but a person has to confirm them. The message is for places that cannot ask. */
@@ -173,12 +178,14 @@ export class CsvNeedsReview extends Error {
   }
 }
 
-export function confirmedStatement(review: CsvReview, answer: AmountAnswer): StatementSummary {
-  return statementFromCsv(confirmReading(review, answer))
+export function confirmedStatement(review: CsvReview, answer: AmountAnswer, filename: string): StatementSummary {
+  return statementFromCsv(confirmReading(review, answer), filename)
 }
 
-function statementFromCsv(csv: CsvStatementSummary): StatementSummary {
+function statementFromCsv(csv: CsvStatementSummary, filename: string): StatementSummary {
   return {
+    filename,
+    lists: csv.lists,
     statementType: 'bank',
     transactions: csv.transactions.map(t => ({
       ...t,
@@ -820,6 +827,7 @@ export function exportTransactionsCSV(
   businessName: string,
   period: string,
   source: string,
+  notes: string[],
 ): void {
   const headers = ['Date', 'Description', 'Amount', 'Category', 'Balance']
   const rows = transactions.map(t => [
@@ -840,6 +848,7 @@ export function exportTransactionsCSV(
     '',
     `# Total Debits: ${transactions.filter(t => t.amount < 0).reduce((s, t) => s + Math.abs(t.amount), 0).toFixed(2)}`,
     `# Total Credits: ${transactions.filter(t => t.amount > 0).reduce((s, t) => s + t.amount, 0).toFixed(2)}`,
+    ...notes.map(n => `# ${n.replace(/[\r\n]+/g, ' ')} Please check.`),
     `# ${TOTALS_NOTE}`,
   ]
 

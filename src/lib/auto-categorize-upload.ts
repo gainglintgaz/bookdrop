@@ -16,7 +16,7 @@
 // Aligned with DATA_FLYWHEEL.md §D.1 + ai-first-principles.md §3 Trust Ladder
 // (Loop 0: works at first upload; Loop 2+: per-firm rules tighten confidence).
 
-import type { AmountAnswer, CsvReview } from './parse-csv-statement'
+import { isOneQuestion, type AmountAnswer, type CsvReview } from './parse-csv-statement'
 import {
   confirmedStatement,
   CsvNeedsReview,
@@ -83,9 +83,9 @@ export interface AutoCategorizationResult {
  * It never throws for that: the upload itself should NEVER fail because
  * categorization couldn't run.
  *
- * `ask` is called when only plus and minus say what is money in and money out.
- * Without an answer the numbers are not used. Rows that need checking are left to
- * the bookkeeper, so they are always a `problem` here.
+ * `ask` is called when one answer settles what is money in and money out.
+ * Without it the numbers are not used. Rows that need checking, and files with several
+ * lists, are left to the bookkeeper, so they are always a `problem` here.
  */
 export async function autoCategorizeUpload(
   file: File,
@@ -103,10 +103,10 @@ export async function autoCategorizeUpload(
       try {
         statement = await parseCSVStatement(file, { card: docType === 'credit_card' })
       } catch (err) {
-        if (!(err instanceof CsvNeedsReview) || err.review.rows.length > 0) throw err
+        if (!(err instanceof CsvNeedsReview) || !isOneQuestion(err.review)) throw err
         amountsConfirmed = (await opts?.ask?.(err.review)) ?? null
         if (!amountsConfirmed) throw err
-        statement = confirmedStatement(err.review, amountsConfirmed)
+        statement = confirmedStatement(err.review, amountsConfirmed, file.name)
       }
     } else {
       statement = await parseBankStatementPDF(file)

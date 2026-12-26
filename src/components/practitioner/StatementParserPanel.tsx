@@ -16,7 +16,8 @@ import {
   type StatementType,
 } from '@/lib/parse-bank-statement'
 import { AmountQuestion } from '@/components/shared/AmountQuestion'
-import { TOTALS_NOTE, type AmountAnswer, type CsvReview } from '@/lib/parse-csv-statement'
+import { ReadingNotes } from '@/components/shared/ReadingNotes'
+import { readingNotes, switchList, TOTALS_NOTE, type AmountAnswer, type CsvReview } from '@/lib/parse-csv-statement'
 import type { RequirementWithUploads } from '@/types'
 import { isDemoMode } from '@/lib/mode'
 import { supabase } from '@/lib/supabase'
@@ -41,6 +42,8 @@ import {
 interface ParsedRequirement {
   /** The upload it belongs to. One requirement can have several. */
   uploadId: string
+  /** Read from another file on this computer, not from the stored upload. */
+  local?: boolean
   filename: string
   summary: StatementSummary | null
   error: string | null
@@ -55,7 +58,7 @@ interface Props {
   year: number
   month: number
   /** Called when statements are parsed so parent can use for completeness/reconciliation */
-  onStatementsParsed?: (summaries: StatementSummary[]) => void
+  onStatementsParsed?: (summaries: StatementSummary[], stayHere?: boolean) => void
 }
 
 // ─── STATEMENT TYPE ICON MAP ──────────────────────────────────────────────
@@ -149,6 +152,7 @@ export function StatementParserPanel({ requirements, clientName, year, month, on
   const handleParseFile = async (file: File, uploadId: string, card: boolean) => {
     const entry: ParsedRequirement = {
       uploadId,
+      local: true,
       filename: file.name,
       summary: null,
       error: null,
@@ -190,11 +194,17 @@ export function StatementParserPanel({ requirements, clientName, year, month, on
     const { review, ...rest } = entry
     if (!review) return
     const next = results.map(r => r !== entry ? r : answer
-      ? { ...rest, summary: confirmedStatement(review, answer), error: null }
+      ? { ...rest, summary: confirmedStatement(review, answer, rest.filename), error: null }
       : { ...rest, error: 'The amounts were not confirmed, so no totals are shown.' })
     setResults(next)
     const summaries = next.flatMap(r => r.summary ?? [])
     if (summaries.length > 0 && !next.some(r => r.review)) onStatementsParsed?.(summaries)
+  }
+
+  const handleSwitch = (entry: ParsedRequirement, list: number) => {
+    const next = results.map(r => (r === entry && r.summary ? { ...r, summary: switchList(r.summary, list) } : r))
+    setResults(next)
+    if (!next.some(r => r.review || r.parsing)) onStatementsParsed?.(next.flatMap(r => r.summary ?? []), true)
   }
 
   const toggleExpand = (id: string) => {
@@ -318,6 +328,7 @@ export function StatementParserPanel({ requirements, clientName, year, month, on
                         clientName,
                         `${year}-${String(month).padStart(2, '0')}`,
                         result.filename,
+                        readingNotes(result.summary!),
                       )}
                       className="flex items-center gap-1 rounded-md border border-gray-200 px-2 py-1 text-xs text-gray-600 hover:bg-gray-50"
                     >
@@ -333,9 +344,15 @@ export function StatementParserPanel({ requirements, clientName, year, month, on
                   <AmountQuestion
                     filename={result.filename}
                     review={result.review}
-                    clientAnswer={upload.parsed_summary?.amountsConfirmed}
+                    clientAnswer={result.local ? undefined : upload.parsed_summary?.amountsConfirmed}
                     onAnswer={answer => handleAnswer(result, answer)}
                   />
+                </div>
+              )}
+
+              {result?.summary?.lists && !parsingAll && (
+                <div className="border-t border-gray-100 px-4 py-2">
+                  <ReadingNotes lists={result.summary.lists} onSwitch={list => handleSwitch(result, list)} />
                 </div>
               )}
 

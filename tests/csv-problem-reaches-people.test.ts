@@ -14,6 +14,7 @@ import { autoCategorizeUpload } from '../src/lib/auto-categorize-upload'
 import { parseCSVStatement } from '../src/lib/parse-bank-statement'
 import { RequirementRow, type RequirementQuestion } from '../src/components/client/RequirementRow'
 import { AmountQuestion } from '../src/components/shared/AmountQuestion'
+import { ReadingNotes } from '../src/components/shared/ReadingNotes'
 import { parseCSVText, type CsvReview } from '../src/lib/parse-csv-statement'
 import type { DocumentUpload, RequirementWithUploads } from '../src/types'
 
@@ -142,4 +143,13 @@ it('the bookkeeper sees which rows do not fit before the numbers are used', () =
   expect(html).toMatch(/Row 7: 11\/06\/2026 SHOP 6 -9\.00 does not fit the running balance/)
   expect(html).toContain('I checked these rows and they are right')
   expect(html).not.toContain('Minus is money')
+})
+
+it('totals that were used without a question say how plus and minus were read, with a switch', async () => {
+  const { lists } = await parseCSVStatement(new File(['Date,Description,Amount,Balance\n1/1,Store,-15,985.00\n1/2,Payroll,20.50,1005.50'], 'bank.csv'))
+  const shown = (props: object) => renderToStaticMarkup(createElement(ReadingNotes, { lists, ...props }))
+  expect(shown({ onSwitch: () => {} })).toMatch(/Amounts without a minus were counted as money in, amounts with a minus as money out\..*<button[^>]*>Switch money in and out/)
+  expect(shown({ filename: 'bank.csv' })).toMatch(/bank\.csv: Amounts without a minus/)
+  expect(shown({ filename: 'bank.csv' })).not.toContain('<button')
+  expect(shown({ lists: undefined })).toBe('')
 })

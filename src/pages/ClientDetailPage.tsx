@@ -63,7 +63,8 @@ import { checkAndFireTrigger, TRIGGER_FIRST_ZIP, TRIGGER_FIRST_REMINDER } from '
 import { fetchEngagementLetters, uploadEngagementLetter } from '@/lib/db'
 import type { EngagementLetterWithSignature } from '@/types'
 import type { StatementSummary } from '@/lib/parse-bank-statement'
-import { TOTALS_NOTE } from '@/lib/parse-csv-statement'
+import { switchList, TOTALS_NOTE } from '@/lib/parse-csv-statement'
+import { ReadingNotes } from '@/components/shared/ReadingNotes'
 import {
   ArrowLeft, FileText, Download, Copy, CheckCircle, Clock, Send, Archive,
   Pencil, Loader2, Calendar, Table, MessageSquare, ShieldCheck, AlertTriangle,
@@ -1342,7 +1343,17 @@ function AnalysisTab({
       </div>
 
       {(hasParsed || workflowResult) && section !== 'parse' && (
-        <p className="text-xs text-gray-600">{TOTALS_NOTE}</p>
+        <div className="space-y-2">
+          <p className="text-xs text-gray-600">{TOTALS_NOTE}</p>
+          {parsedStatements.map((s, i) => (
+            <ReadingNotes
+              key={i}
+              filename={s.filename}
+              lists={s.lists}
+              onSwitch={list => onStatementsParsed(parsedStatements.map((p, j) => (j === i ? switchList(p, list) : p)))}
+            />
+          ))}
+        </div>
       )}
 
       {/* Workflow Result Panel — executive summary */}
@@ -1372,10 +1383,10 @@ function AnalysisTab({
           clientName={client.business_name}
           year={period.year}
           month={period.month}
-          onStatementsParsed={(stmts) => {
+          onStatementsParsed={(stmts, stayHere) => {
             onStatementsParsed(stmts)
             // Auto-switch to insights after parsing
-            if (stmts.length > 0) setTimeout(() => setSection('insights'), 300)
+            if (stmts.length > 0 && !stayHere) setTimeout(() => setSection('insights'), 300)
           }}
         />
       )}
@@ -1773,6 +1784,10 @@ function ExportTab({
           <p className="mb-4 text-xs text-gray-500">
             Import parsed transactions directly into your accounting software — zero manual data entry.
           </p>
+          <div className="mb-4 space-y-2">
+            <p className="text-xs text-gray-600">{TOTALS_NOTE} To switch money in and out, use the statement parser.</p>
+            {parsedStatements.map((s, i) => <ReadingNotes key={i} filename={s.filename} lists={s.lists} />)}
+          </div>
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
             {(() => {
               const txns = parsedStatements.flatMap(s => s.transactions).map(t => ({
