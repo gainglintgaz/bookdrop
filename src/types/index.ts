@@ -100,6 +100,8 @@ export interface ParsedStatementSummary {
   totalCredits: number
   totalDebits: number
   transactionCount: number
+  /** The file had only plus and minus, and the person who uploaded it said which way round they are. */
+  amountsConfirmed?: 'as_written' | 'reversed'
 }
 
 /** Lightweight summary of categorization across one upload. */

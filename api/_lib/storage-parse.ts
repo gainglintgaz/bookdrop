@@ -3,7 +3,7 @@
 // Scanned image-only PDFs return empty transactions (honest — OCR is browser/Gemini path).
 
 import { supabaseAdmin } from './supabase.js'
-import { parseCSVText, isCsvFilename } from '../../src/lib/parse-csv-statement.js'
+import { parseCSVText, confirmReading, isCsvFilename } from '../../src/lib/parse-csv-statement.js'
 import {
   parseStatementFromLines,
   isPdfFilename,
@@ -133,6 +133,8 @@ export interface UploadRowForParse {
   storage_path: string
   filename_original: string
   doc_type?: string | null
+  /** The answer given at upload, when the file has only plus and minus. */
+  amounts_confirmed?: 'as_written' | 'reversed' | null
 }
 
 /**
@@ -161,7 +163,11 @@ export async function parseClientUploadsFromStorage(
         })
         continue
       }
-      const csv = parseCSVText(dl.text)
+      let csv = parseCSVText(dl.text, { card: u.doc_type === 'credit_card' })
+      // The answer settles only the direction. Rows to check still need a bookkeeper.
+      if (csv.review && csv.review.rows.length === 0 && u.amounts_confirmed) {
+        csv = confirmReading(csv.review, u.amounts_confirmed)
+      }
       out.push({
         uploadId: u.id,
         filename: name,

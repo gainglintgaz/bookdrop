@@ -4,6 +4,7 @@
 
 import { useEffect, useState, useCallback } from 'react'
 import { useParams } from 'react-router-dom'
+import type { RequirementQuestion } from '@/components/client/RequirementRow'
 import { fetchClientByToken, uploadDocumentFile, notifyBookkeeperOfUpload, fetchEngagementLettersForPortal, updateUploadAiEnrichment } from '@/lib/db'
 import { tenantConfig } from '@/lib/tenant.config'
 import { formatPeriod, cn } from '@/lib/utils'
@@ -21,6 +22,7 @@ import { CheckCircle, Clock, FileText, Calendar, Upload, History, AlertCircle, F
 
 export function UploadPage() {
   const { token } = useParams<{ token: string }>()
+  const [questions, setQuestions] = useState<Record<string, RequirementQuestion | undefined>>({})
   const [portalData, setPortalData] = useState<ClientPortalData | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -92,6 +94,13 @@ export function UploadPage() {
       try {
         const result = await autoCategorizeUpload(file, docType, {
           clientId: portalData.client.id,
+          ask: review => new Promise(resolve => {
+            const onAnswer: RequirementQuestion['onAnswer'] = answer => {
+              setQuestions(prev => ({ ...prev, [requirementId]: undefined }))
+              resolve(answer)
+            }
+            setQuestions(prev => ({ ...prev, [requirementId]: { filename: file.name, review, onAnswer } }))
+          }),
         })
         if (result && 'problem' in result) {
           enriched = { ...upload, readProblem: result.problem }
@@ -293,6 +302,7 @@ export function UploadPage() {
               requirement={req}
               onUpload={handleUpload}
               uploading={uploadingRequirementId === req.id}
+              question={questions[req.id]}
               portalToken={token}
               confirmPolicy="low_confidence"
             />

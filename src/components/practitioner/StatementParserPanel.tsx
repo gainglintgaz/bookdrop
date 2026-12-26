@@ -8,11 +8,15 @@ import { cn } from '@/lib/utils'
 import {
   parseBankStatementPDF,
   parseCSVStatement,
+  confirmedStatement,
+  CsvNeedsReview,
   exportTransactionsCSV,
   STATEMENT_TYPE_LABELS,
   type StatementSummary,
   type StatementType,
 } from '@/lib/parse-bank-statement'
+import { AmountQuestion } from '@/components/shared/AmountQuestion'
+import type { AmountAnswer, CsvReview } from '@/lib/parse-csv-statement'
 import type { RequirementWithUploads } from '@/types'
 import { isDemoMode } from '@/lib/mode'
 import { supabase } from '@/lib/supabase'
@@ -39,6 +43,8 @@ interface ParsedRequirement {
   filename: string
   summary: StatementSummary | null
   error: string | null
+  /** Set when a person must confirm the amounts. There is no summary until then. */
+  review?: CsvReview
   parsing: boolean
 }
 
@@ -124,10 +130,12 @@ export function StatementParserPanel({ requirements, clientName, year, month, on
 
         const file = new File([fileData], upload.filename_original, { type: fileData.type })
         const isCSV = upload.filename_original.toLowerCase().endsWith('.csv')
-        const summary = isCSV ? await parseCSVStatement(file) : await parseBankStatementPDF(file)
+        const card = requirement.doc_type === 'credit_card'
+        const summary = isCSV ? await parseCSVStatement(file, { card }) : await parseBankStatementPDF(file)
         entry.summary = summary
         entry.parsing = false
       } catch (err) {
+        if (err instanceof CsvNeedsReview) entry.review = err.review
         entry.error = err instanceof Error ? err.message : 'Parse failed'
         entry.parsing = false
       }
@@ -151,31 +159,42 @@ export function StatementParserPanel({ requirements, clientName, year, month, on
       return [...filtered, entry]
     })
 
+    const done: ParsedRequirement = { ...entry, parsing: false }
     try {
-      const summary = await parseBankStatementPDF(file)
-      entry.summary = summary
-      entry.parsing = false
+      const card = requirements.find(r => r.id === requirementId)?.doc_type === 'credit_card'
+      done.summary = await parseBankStatementPDF(file, { card })
     } catch (err) {
-      entry.error = err instanceof Error ? err.message : 'Failed to parse document'
-      entry.parsing = false
+      if (err instanceof CsvNeedsReview) done.review = err.review
+      done.error = err instanceof Error ? err.message : 'Failed to parse document'
     }
 
     setResults(prev => {
       const filtered = prev.filter(r => r.requirementId !== requirementId)
-      return [...filtered, entry]
+      return [...filtered, done]
     })
 
     // Expand the result
     setExpandedIds(prev => new Set([...prev, requirementId]))
 
-    // Notify parent
-    if (onStatementsParsed) {
+    // Notify parent. It moves on to the next screen, so not while a question is open.
+    if (onStatementsParsed && !done.review) {
       const allSummaries = results
         .filter(r => r.summary && r.requirementId !== requirementId)
         .map(r => r.summary!)
-      if (entry.summary) allSummaries.push(entry.summary)
+      if (done.summary) allSummaries.push(done.summary)
       onStatementsParsed(allSummaries)
     }
+  }
+
+  const handleAnswer = (entry: ParsedRequirement, answer: AmountAnswer | null) => {
+    const { review, ...rest } = entry
+    if (!review) return
+    const next = results.map(r => r !== entry ? r : answer
+      ? { ...rest, summary: confirmedStatement(review, answer), error: null }
+      : { ...rest, error: 'The amounts were not confirmed, so no totals are shown.' })
+    setResults(next)
+    const summaries = next.flatMap(r => r.summary ?? [])
+    if (summaries.length > 0 && !next.some(r => r.review)) onStatementsParsed?.(summaries)
   }
 
   const toggleExpand = (id: string) => {
@@ -268,7 +287,7 @@ export function StatementParserPanel({ requirements, clientName, year, month, on
                           {result.summary.transactions.length > 0 && ` · ${result.summary.transactions.length} transactions`}
                         </span>
                       )}
-                      {result?.error && (
+                      {result?.error && !result.review && (
                         <span className="ml-2 text-warning">{result.error}</span>
                       )}
                     </p>
@@ -306,6 +325,17 @@ export function StatementParserPanel({ requirements, clientName, year, month, on
                   )}
                 </div>
               </div>
+
+              {result?.review && !parsingAll && (
+                <div className="border-t border-gray-100 px-4 py-3">
+                  <AmountQuestion
+                    filename={result.filename}
+                    review={result.review}
+                    clientAnswer={upload.parsed_summary?.amountsConfirmed}
+                    onAnswer={answer => handleAnswer(result, answer)}
+                  />
+                </div>
+              )}
 
               {/* Expanded detail */}
               {isExpanded && result?.summary && (

@@ -1,6 +1,23 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
-import { parseCSVText, isCsvFilename } from '../src/lib/parse-csv-statement'
+import { confirmReading, parseCSVText, isCsvFilename } from '../src/lib/parse-csv-statement'
+
+/**
+ * The numbers as a person gets them. If only the direction is asked, the person says that
+ * minus is money out. "Asks for confirmation", further down, tests when it asks.
+ */
+const parsed = (csv: string) => {
+  const s = parseCSVText(csv)
+  return s.review && s.review.rows.length === 0 ? confirmReading(s.review, 'as_written') : s
+}
+/** What a person is asked, and what the file says if the answer is yes. Nothing may be usable before that. */
+const asked = (csv: string, options = {}) => {
+  const s = parseCSVText(csv, options)
+  expect({ n: s.transactions.length, in: s.totalCredits, out: s.totalDebits }).toEqual({ n: 0, in: 0, out: 0 })
+  expect(s.problem).toMatch(/until a person confirms/)
+  const { direction, rows, reading } = s.review!
+  return { direction, rows: rows.map(r => r.row), in: reading.totalCredits, out: reading.totalDebits }
+}
 
 const SAMPLE = `Date,Description,Amount
 2026-07-01,AWS SERVICES,-49.99
@@ -10,7 +27,7 @@ const SAMPLE = `Date,Description,Amount
 
 describe('parseCSVText', () => {
   it('parses transactions and totals', () => {
-    const s = parseCSVText(SAMPLE)
+    const s = parsed(SAMPLE)
     expect(s.transactions).toHaveLength(3)
     expect(s.totalDebits).toBeCloseTo(82.09, 1)
     expect(s.totalCredits).toBeCloseTo(1200, 1)
@@ -18,7 +35,7 @@ describe('parseCSVText', () => {
   })
 
   it('returns empty on garbage (no fabrication)', () => {
-    const s = parseCSVText('not,a,statement\nfoo,bar,baz')
+    const s = parsed('not,a,statement\nfoo,bar,baz')
     expect(s.transactions).toHaveLength(0)
   })
 
@@ -29,9 +46,9 @@ describe('parseCSVText', () => {
 })
 
 const rows = (text: string) =>
-  parseCSVText(text).transactions.map(t => [t.date, t.description, t.amount])
+  parsed(text).transactions.map(t => [t.date, t.description, t.amount])
 const totals = (text: string) => {
-  const s = parseCSVText(text)
+  const s = parsed(text)
   return { in: s.totalCredits, out: s.totalDebits }
 }
 
@@ -108,7 +125,7 @@ Date,Description,Amount,Running Bal.
 
 describe('parseCSVText says so when it cannot be sure', () => {
   const refused = (csv: string) => {
-    const s = parseCSVText(csv)
+    const s = parsed(csv)
     expect(s.transactions).toEqual([])
     expect(s.totalCredits).toBe(0)
     expect(s.totalDebits).toBe(0)
@@ -156,7 +173,7 @@ describe('parseCSVText keeps files that already worked', () => {
 "11/03/2026","-20.00","*","1021","CHECK # 1021"
 "11/05/2026","2000.00","*","","CLIENT PAYMENT"`
     expect(totals(csv)).toEqual({ in: 2000, out: 1520 })
-    expect(parseCSVText(csv).problem).toBeUndefined()
+    expect(parsed(csv).problem).toBeUndefined()
   })
 
   it('reads a row whose description has an unquoted comma', () => {
@@ -174,7 +191,7 @@ describe('parseCSVText keeps files that already worked', () => {
       'public/test-data/riverside-cafe/april-2026/credit-card-chase-ink-april-2026.csv',
       'utf8',
     )
-    const s = parseCSVText(csv)
+    const s = parsed(csv)
     expect(s.problem).toBeUndefined()
     expect(s.transactions.length).toBe(csv.trim().split('\n').length - 1)
     expect({ in: s.totalCredits, out: s.totalDebits }).toEqual({ in: 4500, out: 7625.3 })
@@ -184,13 +201,13 @@ describe('parseCSVText keeps files that already worked', () => {
 describe('parseCSVText: review findings', () => {
   /** Refused means: a reason, no rows and no totals. */
   const reason = (csv: string) => {
-    const s = parseCSVText(csv)
+    const s = parsed(csv)
     expect({ n: s.transactions.length, in: s.totalCredits, out: s.totalDebits }).toEqual({ n: 0, in: 0, out: 0 })
     expect(s.problem).toBeTruthy()
     return s.problem!
   }
   const clean = (csv: string) => {
-    expect(parseCSVText(csv).problem).toBeUndefined()
+    expect(parsed(csv).problem).toBeUndefined()
     return totals(csv)
   }
 
@@ -293,7 +310,7 @@ describe('parseCSVText: review findings', () => {
 
 describe('parseCSVText: second review', () => {
   const read = (csv: string) => {
-    const s = parseCSVText(csv)
+    const s = parsed(csv)
     return s.problem ? { problem: s.problem } : { in: s.totalCredits, out: s.totalDebits }
   }
   const refused = (match = /no totals are shown/i) => ({ problem: expect.stringMatching(match) })
@@ -366,22 +383,25 @@ describe('parseCSVText: second review', () => {
       expect(read(file(...good))).toEqual({ in: 500, out: 105 })
       expect(read(file(...[...good].reverse()))).toEqual({ in: 500, out: 105 })
     })
-    it('accepts missing balances, wherever they are', () => {
+    it('accepts missing balances, and asks about rows after the last one', () => {
       for (const blank of [[0], [1], [2], [0, 1], [1, 2], [0, 1, 2]]) {
         const lines = good.map((l, i) => (blank.includes(i) ? l.replace(/,[^,]*$/, ',') : l))
-        expect(read(file(...lines))).toEqual({ in: 500, out: 105 })
-        expect(read(file(...[...lines].reverse()))).toEqual({ in: 500, out: 105 })
+        for (const ordered of [lines, [...lines].reverse()]) {
+          if (blank.includes(2) && blank.length === 1) {
+            expect(asked(file(...ordered))).toEqual({ direction: false, rows: [ordered === lines ? 4 : 2], in: 500, out: 105 })
+          } else expect(read(file(...ordered))).toEqual({ in: 500, out: 105 })
+        }
       }
     })
-    it('accepts a pending row that is not in the balance yet', () => {
-      expect(read(file('1/1,Rent,-100,900', '1/2,Pending fuel,-40,', '1/2,Pay,500,1400'))).toEqual({ in: 500, out: 140 })
+    it('asks about a pending row that is not in the balance yet', () => {
+      expect(asked(file('1/1,Rent,-100,900', '1/2,Pending fuel,-40,', '1/2,Pay,500,1400'))).toEqual({ direction: false, rows: [3], in: 500, out: 140 })
     })
     it('accepts one balance repeated on every row, and separate accounts in one file', () => {
-      expect(read(file('1/1,Rent,-100,900', '1/2,Pay,500,900', '1/3,Fee,-5,900'))).toEqual({ in: 500, out: 105 })
+      expect(read(file('1/1,Rent,-100.00,900.00', '1/2,Pay,500.00,900.00', '1/3,Fee,-5.00,900.00'))).toEqual({ in: 500, out: 105 })
       expect(read('Account Number,Date,Description,Amount,Balance\n1,1/1,Rent,-100,900\n1,1/2,Pay,50,950\n2,1/1,Fee,-5,20\n2,1/2,Pay,5,25'))
         .toEqual({ in: 55, out: 105 })
     })
-    it('accepts one gap in a long file, but not one amount that went the other way', () => {
+    it('asks about one gap in a long file, and refuses one amount that went the other way', () => {
       const long = (change: (n: number, i: number) => [number, number]) => {
         let balance = 1000
         return file(...Array.from({ length: 21 }, (_, i) => {
@@ -390,16 +410,16 @@ describe('parseCSVText: second review', () => {
           return `1/${i + 1},Row,${amount},${balance}`
         }))
       }
-      expect(read(long(n => [n, n]))).toHaveProperty('in')
-      expect(read(long((n, i) => [n, i === 9 ? n + 777 : n]))).toEqual(read(long(n => [n, n])))
+      const { in: moneyIn, out } = read(long(n => [n, n])) as { in: number; out: number }
+      expect(asked(long((n, i) => [n, i === 9 ? n + 777 : n]))).toEqual({ direction: false, rows: [11], in: moneyIn, out })
       expect(read(long((n, i) => [i === 10 ? -n : n, n]))).toEqual(refused(/running balance/))
     })
-    it('reads the sample bank statement, whose balance has three gaps', () => {
+    it('asks about the three gaps in the sample bank statement', () => {
       const csv = readFileSync('public/test-data/riverside-cafe/april-2026/bank-statement-chase-april-2026.csv', 'utf8')
-      expect(read(csv)).toEqual({ in: 82933.7, out: 38316.33 })
+      expect(asked(csv)).toEqual({ direction: false, rows: [16, 42, 43], in: 82933.7, out: 38316.33 })
     })
     it('refuses when the balance says something else', () => {
-      expect(read(file('1/1,Rent,-100,900', '1/2,Fuel,50,850', '1/3,Fee,-5,845'))).toEqual(refused(/running balance/))
+      expect(read(file('1/1,Rent,-100.00,900.00', '1/2,Fuel,50.00,850.00', '1/3,Fee,-5.00,845.00'))).toEqual(refused(/running balance/))
       expect(read(file('1/1,Rent,-100,900', '1/3,Fee,-5,1395'))).toEqual(refused(/running balance/))
       expect(read('Date,Description,Debit,Credit,Balance\n1/1,Pay,500,,1500\n1/2,Rent,,100,1400')).toEqual(refused(/running balance/))
     })
@@ -416,18 +436,145 @@ describe('parseCSVText: second review', () => {
   })
 })
 
+describe('parseCSVText: third review', () => {
+  const refused = (csv: string, why = /no totals are shown/) => {
+    const s = parseCSVText(csv)
+    expect({ review: s.review, n: s.transactions.length, in: s.totalCredits, out: s.totalDebits }).toEqual({ review: undefined, n: 0, in: 0, out: 0 })
+    expect(s.problem).toMatch(why)
+  }
+  const accepted = (csv: string) => {
+    const s = parseCSVText(csv)
+    expect(s.problem).toBeUndefined()
+    return s.transactions.map(t => t.amount)
+  }
+
+  describe('1: columns that contradict each other', () => {
+    const both = /both debit and credit/
+    it('refuses them, whichever is filled completely', () => {
+      refused('Date,Description,Amount,D/C,Type\n1/1,Rent,100,D,Credit', both)
+      refused('Date,Description,Amount,D/C,Type\n1/1,Rent,100,D,Credit\n1/2,Pay,500,C,', both)
+      refused('Date,Description,Amount,D/C,Type\n1/1,Rent,100,D,\n1/2,Pay,500,C,Debit\n1/3,Pay,5,C,Credit', both)
+      refused('Date,Description,Amount,D/C,Type\n1/1,Rent,100,D,ACH\n1/2,Pay,500,C,Debit', both)
+      refused('Date,Description,Amount,D/C,Category\n1/1,Rent,100,D,Credit\n1/2,Pay,500,C,Sales', both)
+    })
+    it('refuses a word or a DR or CR that contradicts the sign or the column', () => {
+      refused('Date,Description,Amount,Type\n1/1,Rent,-100,Credit\n1/2,Pay,500,', both)
+      refused('Date,Description,Debit,Credit,Type\n1/1,Rent,100,,Credit\n1/2,Pay,,500,Credit', both)
+      refused('Date,Description,Amount\n1/1,Rent,-100 CR\n1/2,Pay,500 CR')
+    })
+    it('reads columns that agree, or say something else', () => {
+      expect(accepted('Date,Description,Amount,D/C,Type\n1/1,Rent,100,D,Debit\n1/2,Pay,500,C,')).toEqual([-100, 500])
+      expect(accepted('Date,Description,Amount,D/C,Type\n1/1,Rent,100,D,ACH\n1/2,Pay,500,C,Wire')).toEqual([-100, 500])
+    })
+  })
+
+  describe('2: asks for confirmation when signs are the only evidence', () => {
+    const card = 'Date,Description,Amount\n1/1,Shop,80\n1/2,Paid,-20'
+    it('gives both readings, and nothing usable before the answer', () => {
+      expect(asked(card)).toEqual({ direction: true, rows: [], in: 80, out: 20 })
+      const review = parseCSVText(card).review!
+      expect(confirmReading(review, 'as_written').transactions.map(t => t.amount)).toEqual([80, -20])
+      expect(confirmReading(review, 'reversed')).toMatchObject({ totalCredits: 20, totalDebits: 80, transactions: [{ amount: -80 }, { amount: 20 }] })
+    })
+    it.each([
+      ['minus', '-100.00', '500.00'], ['brackets', '(100.00)', '500.00'], ['plus and minus', '-100.00', '+500.00'], ['trailing minus', '100.00-', '500.00'],
+    ])('asks for %s', (_, debit, credit) => {
+      expect(asked(`Date,Description,Amount\n1/1,Rent,${debit}\n1/2,Pay,${credit}`)).toEqual({ direction: true, rows: [], in: 500, out: 100 })
+      expect(asked(`Date,Description,Amount\n1/1,Rent,${debit}`)).toMatchObject({ direction: true })
+    })
+    it('does not ask when a label, DR or CR, two columns or the running balance show it', () => {
+      for (const csv of [
+        'Date,Description,Amount,Type\n1/1,Rent,-100,Debit\n1/2,Pay,500,ACH',
+        'Date,Description,Amount\n1/1,Rent,100 DR\n1/2,Pay,500 CR',
+        'Date,Description,Debit,Credit\n1/1,Rent,100,\n1/2,Pay,,500',
+        'Date,Description,Amount,Balance\n1/1,Rent,-100.00,900.00\n1/2,Pay,500.00,1400.00',
+      ]) expect(accepted(csv)).toEqual([-100, 500])
+    })
+    it('asks for a card, where the balance may be what is owed', () => {
+      const owed = 'Date,Description,Amount,Balance\n1/1,Shop,80.00,80.00\n1/2,Shop,20.00,100.00\n1/3,Paid,-50.00,50.00'
+      expect(asked(owed, { card: true })).toEqual({ direction: true, rows: [], in: 100, out: 50 })
+      expect(asked(owed.replace('Paid', 'PAYMENT - THANK YOU'))).toMatchObject({ direction: true })
+      expect(asked(owed.replace(/80.00,80/, '-80.00,80').replace('20.00,100', '-20.00,100').replace('-50.00', '50.00'), { card: true }))
+        .toEqual({ direction: true, rows: [], in: 50, out: 100 })
+    })
+    it('uses the dates to see which way the balance runs', () => {
+      const file = (...dates: string[]) => ['Date,Description,Amount,Balance', ...dates.map((d, i) => `${d},Row,+10.00,${990 - i * 10}.00`)].join('\n')
+      refused(file('1/1', '1/2', '1/3'), /running balance/) // the money went out
+      expect(accepted(file('1/3', '1/2', '1/1'))).toEqual([10, 10, 10])
+      expect(asked(file('1/1', '1/1', '1/1'))).toMatchObject({ direction: true }) // could be either
+    })
+  })
+
+  describe('3: a row that does not fit the balance is never dropped', () => {
+    const eleven = (odd: string) => ['Date,Description,Amount,Balance', ...Array.from({ length: 11 }, (_, i) =>
+      `1/${i + 1},Row,${i === 6 ? odd : '-10.00'},${990 - i * 10}.00`)].join('\n')
+    it('names the row, also when only one in ten is wrong', () => {
+      expect(accepted(eleven('-10.00'))).toHaveLength(11)
+      const csv = eleven('-9.00')
+      expect(asked(csv)).toEqual({ direction: false, rows: [8], in: 0, out: 109 })
+      expect(parseCSVText(csv).problem).toMatch(/1 row must be checked: row 8 \(1\/7 Row -9\.00\) does not fit/)
+      expect(asked(eleven('19.00'))).toMatchObject({ rows: [8] })
+    })
+    it('refuses when more do not fit', () => {
+      refused(eleven('-9.00').replace('1/3,Row,-10.00', '1/3,Row,-9.00'), /running balance/)
+    })
+    it('counts rows like a spreadsheet, and asks about rows without an amount or with an unreadable balance', () => {
+      expect(asked('Date,Description,Amount,Type\n\n1/1,Rent,-100,Debit\n1/2,Transfer,,')).toMatchObject({ rows: [4] })
+      expect(asked('Date,Description,Amount,Balance\n1/1,Rent,-100.00,900.00\n1/2,Fee,-5.00,895.00\n1/3,Fee,-5.00,"8.90,00"')).toMatchObject({ rows: [4] })
+    })
+  })
+
+  describe('4: an amount that was cut at its thousands comma', () => {
+    const file = (...lines: string[]) => ['Date,Description,Amount,Balance', ...lines].join('\n')
+    it('is refused', () => {
+      for (const odd of ['1/2,Equipment,-1,200.00,', '1/2,Equipment,-1,200.00', '1/2,Equipment,$1,200.00,', '1/2,Equipment,(1,200.00),', '1/2,Equipment,-1,200.00,600.00']) {
+        refused(file('1/1,Rent,-100.00,1900.00', odd, '1/3,Fee,-5.00,'))
+        refused(file(odd))
+      }
+      refused('Date,Description,Debit,Credit,Balance\n1/1,Rent,100.00,,900.00\n1/2,Pay,,1,200.00,')
+      refused('Date,Amount,Description\n1/1,-100.00,Rent\n1/2,-1,200.00,Equipment')
+      refused('Date,Description,Amount,Balance\n1/1,Rent,-20.00,1,200.00\n1/2,Fee,-5.00,995.00')
+    })
+    it('is not suspected when the balance confirms the row, or the column has whole amounts', () => {
+      expect(accepted(file('1/1,Rent,-100.00,1201.00', '1/2,Fee,-1,200.00', '1/3,Pay,50.00,250.00').replace('1201.00', '201.00'))).toEqual([-100, -1, 50])
+      expect(accepted(file('1/1,Fee,-5,995.00', '1/2,Pay,500,1495.00'))).toEqual([-5, 500])
+      expect(accepted(file('1/1,Fee,-5.00,995.00,', '1/2,Pay,500.00,1495.00,'))).toEqual([-5, 500])
+    })
+    it('refuses an amount like 1.500, which may be one and a half or fifteen hundred', () => {
+      refused('Date,Description,Amount\n1/1,Rent,-1.500\n1/2,Pay,500.00')
+    })
+  })
+
+  describe('5: first and last date', () => {
+    const period = (...dates: string[]) => {
+      const s = parsed(['Date,Description,Amount', ...dates.map(d => `${d},Row,-1.00`)].join('\n'))
+      return [s.startDate, s.endDate]
+    }
+    it('are the earliest and the latest, whatever the order in the file', () => {
+      expect(period('11/20/2026', '11/02/2026', '11/28/2026', '11/05/2026')).toEqual(['11/02/2026', '11/28/2026'])
+      expect(period('2026-11-05', '2026-11-02', '2026-11-09')).toEqual(['2026-11-02', '2026-11-09'])
+      expect(period('1/15/27', '12/20/26')).toEqual(['12/20/26', '1/15/27'])
+    })
+    it('are left empty when the file does not show whether the day or the month comes first', () => {
+      expect(period('11/02/2026', '11/05/2026')).toEqual([null, null])
+      expect(period('12/30', '1/2')).toEqual([null, null])
+      expect(period('05/05/2026')).toEqual(['05/05/2026', '05/05/2026'])
+    })
+    it('are turned round when the day must come first', () => {
+      const s = parsed('Date,Description,Amount\n28/11/2026,Row,-1.00\n05/11/2026,Row,-2.00')
+      expect([s.startDate, s.endDate]).toEqual(['11/05/2026', '11/28/2026'])
+      expect(s.transactions.map(t => t.date)).toEqual(['11/28/2026', '11/05/2026'])
+    })
+  })
+})
+
 /*
- * Every combination of layout, sign style, label, balance and order for the same
- * month, always in the way a bank writes it. The only allowed results are the
- * right total or a refusal with a reason.
+ * Generated files with known transactions. For every row the direction and the amount are
+ * compared, not only the totals. A file may be read right, asked about, or refused.
+ * "Silent" means that numbers came out that are not the known ones: never allowed.
  */
-it('generated layouts give the right total or a refusal', () => {
-  const months = [
-    [['Rent', -100], ['Client payment', 500], ['ACH fuel', -40.25], ['Interest', 1.1], ['Supplies', -60]],
-    [['Client payment', 500], ['Refund', 20]],
-    [['Rent', -100], ['Fuel', -100], ['Fee', -5]],
-    [['Client payment', 100], ['Rent', -100], ['Client payment', 100]],
-  ] as Array<Array<[string, number]>>
+describe('generated files', { timeout: 60_000 }, () => {
+  type Month = Array<[string, number]>
   const layouts = {
     'Date,Description,Amount': 'amount', 'Posting Date,Payee,Transaction Amount': 'amount', 'Date,Transaction,Value': 'amount',
     'Date,Description,Debit,Credit': 'split', 'Date,Details,Credit,Debit': 'split', 'Date,Description,Withdrawals (-),Deposits (+)': 'split', none: 'amount',
@@ -440,52 +587,183 @@ it('generated layouts give the right total or a refusal', () => {
   }
   type Label = [string, (n: number, i: number) => string]
   const label = (heading: string, debit: string, credit: string): Label => [heading, n => (n < 0 ? debit : credit)]
+  const balances = ['none', 'every row', 'some rows', 'last row', 'opening row', 'labels in amount', 'first column'] as const
+
+  interface Options {
+    month: Month
+    heading: string
+    sign: string
+    labels?: Array<Label | null>
+    balance?: (typeof balances)[number]
+    newestFirst?: boolean
+    /** What the file shows for a row, when that is not what happened. */
+    shows?: (n: number, i: number) => number
+    /** The amount cell as text, and extra cells at the end of a row. */
+    money?: (text: string, i: number) => string
+    extra?: (i: number) => string
+  }
+
+  function build({ month, heading, sign, labels = [], balance = 'none', newestFirst = false, shows = n => n, money = t => t, extra = () => '' }: Options) {
+    const split = layouts[heading as keyof typeof layouts] === 'split'
+    const used = labels.filter(l => l !== null)
+    const last = month.length - 1
+    let running = 1000
+    let lines = month.map(([text, n], i) => {
+      running += n
+      const shown = shows(n, i)
+      const cells = split
+        ? (heading.includes('Credit,Debit') ? [shown > 0, shown < 0] : [shown < 0, shown > 0]).map(on => (on ? money(sign === 'minus' && shown < 0 ? signs.minus(shown) : abs(shown), i) : ''))
+        : [money(signs[sign](shown), i)]
+      const hasBalance = ['every row', 'opening row', 'first column'].includes(balance) || (balance === 'some rows' && i % 2 === 0) || (balance === 'last row' && i === last)
+      return { i, cells: [`4/${i + 1}/2026`, text, ...cells, ...used.map(l => l[1](n, i))], balance: hasBalance ? running.toFixed(2) : '', extra: extra(i) }
+    })
+    const blank = (text: string, amount: string, bal: string) => ({
+      i: -1, cells: ['4/1/2026', text, amount, ...(split ? [''] : []), ...used.map(() => '')], balance: bal, extra: '',
+    })
+    if (balance === 'opening row') lines.unshift(blank('Opening Bal', '', '1000.00'))
+    if (balance === 'labels in amount') lines = [blank('Balance Forwarded', '1000.00', ''), ...lines, blank('Closing Bal.', running.toFixed(2), '')]
+    if (newestFirst) lines.reverse()
+    const row = (cells: string[], bal: string) =>
+      (balance === 'none' || balance === 'labels in amount' ? cells : balance === 'first column' ? [bal, ...cells] : [...cells, bal]).join(',')
+    const top = heading === 'none' ? [] : [row([...heading.split(','), ...used.map(l => l[0])], 'Balance')]
+    return {
+      csv: [...top, ...lines.map(l => row(l.cells, l.balance) + l.extra)].join('\n'),
+      truth: lines.filter(l => l.i >= 0).map(l => month[l.i][1]),
+      rowOf: (i: number) => lines.findIndex(l => l.i === i) + 1 + top.length,
+    }
+  }
+
+  interface Tally { right: number; asked: number; refused: number; silent: string[] }
+  const tally = (): Tally => ({ right: 0, asked: 0, refused: 0, silent: [] })
+  const same = (a: number[], b: number[]) => a.length === b.length && a.every((n, i) => n === b[i])
+
+  /**
+   * `wrongRow`: the file is wrong about this row. When a person is asked, it must be about that row.
+   * Used without asking, the numbers must be the known ones all the same.
+   * Otherwise one of the two readings must be the known one.
+   */
+  function check(result: Tally, { csv, truth }: { csv: string; truth: number[] }, wrongRow: number | null = null, options = {}) {
+    const s = parseCSVText(csv, options)
+    const amounts = s.transactions.map(t => t.amount)
+    const total = (sign: number) => Math.round(truth.filter(n => n * sign > 0).reduce((t, n) => t + Math.abs(n), 0) * 100) / 100
+    if (!s.problem) {
+      if (same(amounts, truth) && s.totalCredits === total(1) && s.totalDebits === total(-1)) result.right++
+      else result.silent.push(`${amounts} instead of ${truth}\n${csv}`)
+    } else if (amounts.length > 0 || s.totalCredits !== 0 || s.totalDebits !== 0) result.silent.push(`numbers next to a problem\n${csv}`)
+    else if (!s.review) result.refused++
+    else {
+      const readings = [confirmReading(s.review, 'as_written'), ...(s.review.direction ? [confirmReading(s.review, 'reversed')] : [])].map(r => r.transactions.map(t => t.amount))
+      const fits = wrongRow !== null ? s.review.rows.some(r => r.row === wrongRow) : readings.some(r => same(r, truth))
+      if (fits) result.asked++
+      else result.silent.push(`asked, but not about the problem: ${s.problem}\n${csv}`)
+    }
+  }
+  const done = (name: string, result: Tally) => {
+    const { silent, ...counts } = result
+    if (process.env.SHOW_LAYOUTS) console.log(name, counts, `silent ${silent.length}`)
+    expect(silent.length, silent.slice(0, 3).join('\n\n')).toBe(0)
+    return counts
+  }
+
+  const months: Month[] = [
+    [['Rent', -100], ['Client payment', 500], ['ACH fuel', -40.25], ['Interest', 1.1], ['Supplies', -60]],
+    [['Client payment', 500], ['Refund', 20]],
+    [['Rent', -100], ['Fuel', -100], ['Fee', -5]],
+    [['Client payment', 100], ['Rent', -100], ['Client payment', 100]],
+  ]
   const labels: Array<Label | null> = [
     null, label('DC', 'D', 'C'), label('D/C', 'DR', 'CR'), label('Type', 'Debit', 'Credit'), label('Posting', 'debit', 'credit'), label('Sign', '-', '+'),
     label('Type', 'ACH', 'ACH'), label('Type', 'Withdrawal', 'Deposit'), ['Type', (n, i) => (i === 0 ? 'Other' : n < 0 ? 'D' : 'C')], label('Clr', 'C', 'C'),
     ['DC', (n, i) => (i === 1 ? '' : n < 0 ? 'D' : 'C')], label('Check Number', '', '1021'), label('Category', 'Rent', 'Credit'),
   ]
-  const balances = ['none', 'every row', 'some rows', 'last row', 'opening row', 'labels in amount', 'first column'] as const
+  const all = Object.entries(layouts).flatMap(([heading, kind]) =>
+    Object.keys(signs).filter(sign => kind === 'amount' || ['minus', 'bare'].includes(sign)).map(sign => ({ heading, sign })))
 
-  const counts = { right: 0, refused: 0 }
-  const wrong: string[] = []
-  const refusedBy: Record<string, number> = {}
-  for (const month of months) for (const [heading, kind] of Object.entries(layouts)) for (const [signName, sign] of Object.entries(signs))
-    for (const lab of labels) for (const balance of balances) for (const newestFirst of [false, true]) {
-      if (kind === 'split' && !['minus', 'bare'].includes(signName)) continue
-      let running = 1000
-      const last = month.length - 1
-      let lines = month.map(([text, n], i) => {
-        running += n
-        const money = kind === 'amount' ? [sign(n)]
-          : (heading.includes('Credit,Debit') ? [n > 0, n < 0] : [n < 0, n > 0]).map(on => (on ? (signName === 'minus' && n < 0 ? sign(n) : abs(n)) : ''))
-        const shown = balance === 'every row' || balance === 'opening row' || balance === 'first column' || (balance === 'some rows' && i % 2 === 0) || (balance === 'last row' && i === last)
-        return { cells: [`4/${i + 1}/2026`, text, ...money, ...(lab ? [lab[1](n, i)] : [])], balance: shown ? running.toFixed(2) : '' }
-      })
-      const blank = (text: string, amount: string, bal: string) => ({
-        cells: ['4/1/2026', text, amount, ...(kind === 'split' ? [''] : []), ...(lab ? [''] : [])], balance: bal,
-      })
-      if (balance === 'opening row') lines.unshift(blank('Opening Bal', '', '1000.00'))
-      if (balance === 'labels in amount') lines = [blank('Balance Forwarded', '1000.00', ''), ...lines, blank('Closing Bal.', running.toFixed(2), '')]
-      if (newestFirst) lines.reverse()
-      const withBalance = balance !== 'none' && balance !== 'labels in amount'
-      const row = (cells: string[], bal: string) => (!withBalance ? cells : balance === 'first column' ? [bal, ...cells] : [...cells, bal]).join(',')
-      const csv = [
-        ...(heading === 'none' ? [] : [row([...heading.split(','), ...(lab ? [lab[0]] : [])], 'Balance')]),
-        ...lines.map(l => row(l.cells, l.balance)),
-      ].join('\n')
-
-      const s = parseCSVText(csv)
-      const right = [month.filter(m => m[1] > 0), month.filter(m => m[1] < 0)].map(ms => Math.round(ms.reduce((t, m) => t + Math.abs(m[1]), 0) * 100) / 100)
-      if (s.problem) {
-        counts.refused++
-        const key = `${heading === 'none' ? 'no heading' : kind}, ${signName}`
-        refusedBy[key] = (refusedBy[key] ?? 0) + 1
-        if (s.transactions.length || s.totalCredits || s.totalDebits) wrong.push(csv)
-      } else if (s.totalCredits === right[0] && s.totalDebits === right[1]) counts.right++
-      else wrong.push(`${s.totalCredits} in, ${s.totalDebits} out, expected ${right.join(', ')}\n${csv}`)
+  it('every layout, sign, label, balance and order', () => {
+    const result = tally()
+    for (const month of months) for (const layout of all) for (const lab of labels) for (const balance of balances) for (const newestFirst of [false, true]) {
+      check(result, build({ ...layout, month, labels: [lab], balance, newestFirst }))
     }
-  if (process.env.SHOW_LAYOUTS) console.log(counts, `wrong ${wrong.length}`, refusedBy, wrong.slice(0, 5).join('\n\n'))
-  expect(wrong.length, wrong.slice(0, 3).join('\n\n')).toBe(0)
-  expect(counts.right).toBeGreaterThan(counts.refused / 2)
+    expect(done('layouts', result).right).toBeGreaterThan(result.refused)
+  })
+
+  it('two label columns, where one says the opposite for one row or is blank in places', () => {
+    const result = tally()
+    const agreeing = tally()
+    const [month] = months
+    for (const layout of all) for (const balance of balances) for (const first of labels.slice(1, 6)) for (const second of labels.slice(1, 6)) {
+      if (!first || !second || layout.heading === 'none') continue
+      for (const odd of [0, 1, 4]) for (const filled of ['all', 'only the odd one', 'not the first']) {
+        const shown = (opposite: boolean): Label => [second[0], (n, i) =>
+          (filled === 'only the odd one' && i !== odd) || (filled === 'not the first' && i === 0 && odd !== 0) ? '' : second[1](opposite && i === odd ? -n : n, i)]
+        // The odd column stands first or last
+        for (const pair of [[first, shown(true)], [shown(true), first]]) {
+          const file = build({ ...layout, month, labels: pair, balance })
+          check(result, file, file.rowOf(odd))
+        }
+        check(agreeing, build({ ...layout, month, labels: [first, shown(false)], balance }))
+      }
+    }
+    expect(done('contradicting columns', result)).toMatchObject({ right: 0 })
+    expect(done('agreeing columns', agreeing).right).toBeGreaterThan(0)
+  })
+
+  it('card files: purchases without a minus, or with one, and a balance that is owed', () => {
+    const result = tally()
+    const month: Month = [['Shop', -80], ['Fuel', -45.5], ['Payment received', 100], ['Shop', -12], ['Refund', 5]]
+    for (const { heading, sign } of all) for (const lab of [null, label('Type', 'Sale', 'Payment'), label('Clr', 'C', 'C'), label('Category', 'Food', 'Credit')])
+      for (const purchases of [1, -1]) for (const owed of [null, 1, -1]) for (const newestFirst of [false, true]) {
+        // Columns and letters for debit and credit are not used the other way round
+        if (purchases === 1 && (layouts[heading as keyof typeof layouts] === 'split' || sign.includes('cr'))) continue
+        let balance = 200
+        // Purchases (n < 0) are shown as they are, or the other way round. The debt grows with each.
+        const file = build({
+          heading, sign, month, newestFirst, labels: [lab, owed === null ? null : ['Balance', n => ((balance -= n) * owed).toFixed(2)]], shows: n => n * -purchases,
+        })
+        check(result, file, null, { card: true })
+      }
+    expect(done('card files', result).asked).toBeGreaterThan(0)
+  })
+
+  it('one wrong amount, one wrong sign, or both, in a file with a running balance', () => {
+    const result = tally()
+    const month: Month = Array.from({ length: 24 }, (_, i) => [`Row ${i}`, [-10, 250, -31.4, -10, -7, 64][i % 6]])
+    const short = months[0]
+    const wrong: Array<(n: number) => number> = [n => n + 1, n => n * 10, n => -n, n => -n + 3, n => -n * 10]
+    for (const m of [month, short]) for (const layout of all) for (const lab of [null, labels[1], labels[3], labels[6]]) for (const newestFirst of [false, true])
+      for (const change of wrong) for (const at of [1, Math.floor(m.length / 2), m.length - 1]) {
+        if (layout.heading === 'none' && lab) continue
+        const file = build({ ...layout, month: m, labels: [lab], balance: 'every row', newestFirst, shows: (n, i) => (i === at ? change(n) : n) })
+        // Some layouts show no sign at all: then a wrong sign is not in the file
+        const right = build({ ...layout, month: m, labels: [lab], balance: 'every row', newestFirst })
+        check(result, file, file.csv === right.csv ? null : file.rowOf(at))
+      }
+    const counts = done('wrong rows', result)
+    expect(counts.asked).toBeGreaterThan(0)
+  })
+
+  it('thousands without quotes, with blank cells at the end of rows', () => {
+    const result = tally()
+    const month: Month = [['Rent', -100], ['Equipment', -1200], ['Client payment', 2345.6], ['Fee', -5]]
+    const cut = (text: string) => text.replace(/(\d)(\d{3}\.)/, '$1,$2')
+    for (const layout of all) for (const lab of labels) for (const balance of balances) for (const newestFirst of [false, true])
+      for (const which of [[1], [2], [1, 2]]) for (const extra of ['', ',', ',,']) for (const everywhere of [false, true]) {
+        if (!extra && everywhere) continue
+        const file = build({
+          ...layout, month, labels: [lab], balance, newestFirst,
+          money: (t, i) => (which.includes(i) ? cut(t) : t), extra: i => (everywhere || which.includes(i) ? extra : ''),
+        })
+        // Whole amounts have no comma to lose
+        check(result, file, file.csv.split('\n').some(l => /\d,\d{3}\./.test(l) && which.length > 0) ? file.rowOf(which[0]) : null)
+      }
+    done('cut thousands', result)
+  })
+
+  it('blank cells at the end of some or all rows change nothing', () => {
+    const result = tally()
+    for (const month of months) for (const layout of all) for (const lab of labels) for (const balance of balances) for (const some of [false, true]) {
+      check(result, build({ ...layout, month, labels: [lab], balance, extra: i => (some && i % 2 ? '' : ',,') }))
+    }
+    expect(done('blank cells', result).right).toBeGreaterThan(0)
+  })
 })

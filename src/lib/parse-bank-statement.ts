@@ -5,6 +5,13 @@
 // Works offline — no API calls, no data leaves the browser.
 
 import * as pdfjsLib from 'pdfjs-dist'
+import {
+  confirmReading,
+  parseCSVText,
+  type AmountAnswer,
+  type CsvReview,
+  type CsvStatementSummary,
+} from './parse-csv-statement'
 
 // Use the bundled worker
 pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
@@ -149,11 +156,27 @@ async function extractPDFLines(file: File): Promise<{ lines: string[]; pageCount
 // ─── CSV IMPORT (bank exports — most reliable path) ──────────────────────
 
 /** Parse a CSV bank/credit card export file (browser File wrapper over pure parser). */
-export async function parseCSVStatement(file: File): Promise<StatementSummary> {
-  const { parseCSVText } = await import('./parse-csv-statement')
-  const text = await file.text()
-  const csv = parseCSVText(text)
+export async function parseCSVStatement(file: File, opts?: { card?: boolean }): Promise<StatementSummary> {
+  const csv = parseCSVText(await file.text(), opts)
+  if (csv.review) throw new CsvNeedsReview(csv.problem, csv.review)
   if (csv.problem) throw new Error(csv.problem)
+  return statementFromCsv(csv)
+}
+
+/** The numbers were read, but a person has to confirm them. The message is for places that cannot ask. */
+export class CsvNeedsReview extends Error {
+  readonly review: CsvReview
+  constructor(message: string | undefined, review: CsvReview) {
+    super(message)
+    this.review = review
+  }
+}
+
+export function confirmedStatement(review: CsvReview, answer: AmountAnswer): StatementSummary {
+  return statementFromCsv(confirmReading(review, answer))
+}
+
+function statementFromCsv(csv: CsvStatementSummary): StatementSummary {
   return {
     statementType: 'bank',
     transactions: csv.transactions.map(t => ({
@@ -174,10 +197,10 @@ export async function parseCSVStatement(file: File): Promise<StatementSummary> {
 // ─── MAIN PARSER (auto-detects statement type) ───────────────────────────
 
 /** Parse any financial document PDF and extract structured data */
-export async function parseBankStatementPDF(file: File): Promise<StatementSummary> {
+export async function parseBankStatementPDF(file: File, opts?: { card?: boolean }): Promise<StatementSummary> {
   // CSV files go through the CSV parser
   if (file.name.toLowerCase().endsWith('.csv') || file.name.toLowerCase().endsWith('.qbo')) {
-    return parseCSVStatement(file)
+    return parseCSVStatement(file, opts)
   }
 
   const { lines, pageCount } = await extractPDFLines(file)

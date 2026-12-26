@@ -2,14 +2,24 @@ import { useState } from 'react'
 import { cn, formatFileSize, formatDocType } from '@/lib/utils'
 import { FileDropzone } from '@/components/client/FileDropzone'
 import { PortalConfirmPanel } from '@/components/client/PortalConfirmPanel'
+import { AmountQuestion } from '@/components/shared/AmountQuestion'
+import type { AmountAnswer, CsvReview } from '@/lib/parse-csv-statement'
 import type { ConfirmPolicy } from '@/lib/portal-confirm'
 import type { RequirementWithUploads } from '@/types'
 import { CheckCircle, FileText, AlertCircle, Loader2, X, Sparkles } from 'lucide-react'
+
+/** Asked after an upload, before the numbers in the file are used. */
+export interface RequirementQuestion {
+  filename: string
+  review: CsvReview
+  onAnswer: (answer: AmountAnswer | null) => void
+}
 
 interface RequirementRowProps {
   requirement: RequirementWithUploads
   onUpload: (requirementId: string, file: File) => Promise<void>
   uploading: boolean
+  question?: RequirementQuestion
   /** Magic-link token for Phase 2 confirm (optional). */
   portalToken?: string
   confirmPolicy?: ConfirmPolicy
@@ -19,6 +29,7 @@ export function RequirementRow({
   requirement,
   onUpload,
   uploading,
+  question,
   portalToken,
   confirmPolicy = 'low_confidence',
 }: RequirementRowProps) {
@@ -146,7 +157,12 @@ export function RequirementRow({
         )}
 
       {/* Upload area — always show to allow re-upload */}
-      {uploading ? (
+      {question ? (
+        <div className="space-y-2">
+          <p className="text-sm text-gray-700">Your file was uploaded. One question before its amounts are used:</p>
+          <AmountQuestion {...question} />
+        </div>
+      ) : uploading ? (
         <div className="flex items-center justify-center gap-2 rounded-lg border-2 border-dashed border-primary/30 bg-primary/5 p-6">
           <Loader2 className="h-5 w-5 animate-spin text-primary" />
           <span className="text-sm font-medium text-primary">Uploading...</span>

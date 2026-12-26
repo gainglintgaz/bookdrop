@@ -16,7 +16,10 @@
 // Aligned with DATA_FLYWHEEL.md §D.1 + ai-first-principles.md §3 Trust Ladder
 // (Loop 0: works at first upload; Loop 2+: per-firm rules tighten confidence).
 
+import type { AmountAnswer, CsvReview } from './parse-csv-statement'
 import {
+  confirmedStatement,
+  CsvNeedsReview,
   parseCSVStatement,
   parseBankStatementPDF,
   type StatementSummary,
@@ -79,19 +82,32 @@ export interface AutoCategorizationResult {
  * Returns `{ problem }` if parsing failed, so the caller can show the reason.
  * It never throws for that: the upload itself should NEVER fail because
  * categorization couldn't run.
+ *
+ * `ask` is called when only plus and minus say what is money in and money out.
+ * Without an answer the numbers are not used. Rows that need checking are left to
+ * the bookkeeper, so they are always a `problem` here.
  */
 export async function autoCategorizeUpload(
   file: File,
   docType: DocType,
-  opts?: { clientId?: string },
+  opts?: { clientId?: string; ask?: (review: CsvReview) => Promise<AmountAnswer | null> },
 ): Promise<AutoCategorizationResult | { problem: string } | null> {
   if (!shouldAutoCategorize(docType)) return null
   if (!isParseableFile(file.name)) return null
 
+  const isCsv = file.name.toLowerCase().endsWith('.csv')
   let statement: StatementSummary
+  let amountsConfirmed: AmountAnswer | null = null
   try {
-    if (file.name.toLowerCase().endsWith('.csv')) {
-      statement = await parseCSVStatement(file)
+    if (isCsv) {
+      try {
+        statement = await parseCSVStatement(file, { card: docType === 'credit_card' })
+      } catch (err) {
+        if (!(err instanceof CsvNeedsReview) || err.review.rows.length > 0) throw err
+        amountsConfirmed = (await opts?.ask?.(err.review)) ?? null
+        if (!amountsConfirmed) throw err
+        statement = confirmedStatement(err.review, amountsConfirmed)
+      }
     } else {
       statement = await parseBankStatementPDF(file)
     }
@@ -100,20 +116,15 @@ export async function autoCategorizeUpload(
       '[autoCategorizeUpload] Parse failed for',
       file.name,
       '— upload succeeds, categorization will run later when bookkeeper opens Analysis tab.',
-      err,
+      err instanceof CsvNeedsReview ? err.message : err,
     )
     // PDF reader errors are technical, so only the CSV reasons are passed on as written.
-    const isCsv = file.name.toLowerCase().endsWith('.csv')
     return {
       problem: isCsv && err instanceof Error ? err.message : 'The file could not be read automatically.',
     }
   }
 
-  const sourceKind: AutoCategorizedLineDraft['source_kind'] = file.name
-    .toLowerCase()
-    .endsWith('.csv')
-    ? 'csv_import'
-    : 'pdf_parse'
+  const sourceKind: AutoCategorizedLineDraft['source_kind'] = isCsv ? 'csv_import' : 'pdf_parse'
 
   if (statement.transactions.length === 0) {
     // Parsed but empty. Still record a parsed summary so the upload row reflects
@@ -146,7 +157,10 @@ export async function autoCategorizeUpload(
   const lines = toLineDrafts(statement, report, sourceKind)
 
   return {
-    parsedSummary: toParsedSummary(statement),
+    parsedSummary: {
+      ...toParsedSummary(statement),
+      ...(amountsConfirmed && { amountsConfirmed }),
+    },
     categorizationSummary: toCategorizationSummary(report),
     aggregateConfidence: deriveAggregateConfidence(report),
     lines,
