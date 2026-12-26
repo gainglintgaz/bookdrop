@@ -279,7 +279,10 @@ export async function executePrepCandidate(
     })
 
     if (failed.length > 0) {
-      alerts.push(`${failed.length} storage download/parse failure(s)`)
+      alerts.push(
+        `${failed.length} storage download/parse failure(s): ` +
+          failed.map(p => `${p.filename} (${p.error ?? 'unknown reason'})`).join('; '),
+      )
     }
     if (pdfEmpty > 0) {
       alerts.push(

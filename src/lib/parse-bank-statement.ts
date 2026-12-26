@@ -153,6 +153,7 @@ export async function parseCSVStatement(file: File): Promise<StatementSummary> {
   const { parseCSVText } = await import('./parse-csv-statement')
   const text = await file.text()
   const csv = parseCSVText(text)
+  if (csv.problem) throw new Error(csv.problem)
   return {
     statementType: 'bank',
     transactions: csv.transactions.map(t => ({

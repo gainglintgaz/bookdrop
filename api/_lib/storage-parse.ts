@@ -161,14 +161,15 @@ export async function parseClientUploadsFromStorage(
         })
         continue
       }
-      const summary = fromCsv(parseCSVText(dl.text))
+      const csv = parseCSVText(dl.text)
       out.push({
         uploadId: u.id,
         filename: name,
         storagePath: u.storage_path,
         docType: u.doc_type ?? null,
-        summary,
-        parseKind: 'csv',
+        summary: fromCsv(csv),
+        parseKind: csv.problem ? 'failed' : 'csv',
+        error: csv.problem,
       })
       continue
     }
