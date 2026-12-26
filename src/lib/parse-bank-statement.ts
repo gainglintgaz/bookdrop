@@ -110,9 +110,13 @@ export interface StatementSummary {
 const DATE_PATTERN = /^(\d{1,2}\/\d{1,2}(?:\/\d{2,4})?)/
 // Capture a whole candidate first. A malformed debit must never leave just
 // its suffix or its running balance to be interpreted as a credit.
-const AMOUNT_PATTERN = /(?:[-−]\s*(?:\$\s*)?|\$\s*(?:[-−]\s*)?)?\d[\d,]*\.\d{2,}/g
+const AMOUNT_PATTERN = /(?:[-−]\s*(?:\$\s*)?|\$\s*(?:[-−]\s*)?)?\d[\d,]*\.\d+/g
+const SPLIT_AMOUNT = /(?:^|\s)(?:[-−]\s*\$?|\$\s*[-−]?)\s*\d[\d,]*\s+\d[\d,]*\.\d/
 
 function statementAmounts(line: string) {
+  if (SPLIT_AMOUNT.test(line)) {
+    throw new Error('Malformed amount split across PDF columns. Verify the amounts or import a CSV instead.')
+  }
   const amounts = []
   for (const match of line.matchAll(AMOUNT_PATTERN)) {
     const token = match[0].replace(/[$\s]/g, '').replace('−', '-')

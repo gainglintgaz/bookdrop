@@ -36,6 +36,12 @@ it('uses the first amount and last balance in multi-column credit card rows', as
   expect(result.transactions).toMatchObject([{ amount: 12345.67, balance: 12345.67 }])
 })
 
-it.each(['-12,34.56 400.00', '1234.567'])('rejects malformed amount %s before posting any rows', async amount => {
+it.each([
+  '-12,34.56 400.00',
+  '1234.567',
+  '-1234.5 400.00',
+  '-1 234.56 400.00',
+  '−$1 234.56 400.00',
+])('rejects malformed amount %s before posting any rows', async amount => {
   await expect(parse('12/01 Shop ' + amount)).rejects.toThrow('Malformed amount')
 })
