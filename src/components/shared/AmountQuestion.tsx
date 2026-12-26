@@ -70,6 +70,7 @@ export function AmountQuestion({ filename, review, clientAnswer, onAnswer }: Amo
           <p>
             {reasons.map(r => WHY_ASKED[r]).join(' ')} Compare with the statement: which one is right?
             {only === 'nothing' && ' If the file holds both, choose "I am not sure".'}
+            {asked.some(l => l.partly) && ' This is only about the rows that do not say debit or credit.'}
             {asked.length > 1 && ` The answer is used for ${asked.length} lists or accounts in this file. You can switch each of them afterwards.`}
           </p>
           {clientAnswer && (

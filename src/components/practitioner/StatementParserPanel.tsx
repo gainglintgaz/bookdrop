@@ -180,13 +180,13 @@ export function StatementParserPanel({ requirements, clientName, year, month, on
     // Expand the result
     setExpandedIds(prev => new Set([...prev, uploadId]))
 
-    // Notify parent. It moves on to the next screen, so not while a question is open.
-    if (onStatementsParsed && !done.review) {
+    // Notify parent. While a question is open it stays here, without numbers for this file.
+    if (onStatementsParsed) {
       const allSummaries = results
         .filter(r => r.summary && r.uploadId !== uploadId)
         .map(r => r.summary!)
       if (done.summary) allSummaries.push(done.summary)
-      onStatementsParsed(allSummaries)
+      onStatementsParsed(allSummaries, done.review !== undefined)
     }
   }
 
@@ -197,8 +197,7 @@ export function StatementParserPanel({ requirements, clientName, year, month, on
       ? { ...rest, summary: confirmedStatement(review, answer, rest.filename), error: null }
       : { ...rest, error: 'The amounts were not confirmed, so no totals are shown.' })
     setResults(next)
-    const summaries = next.flatMap(r => r.summary ?? [])
-    if (summaries.length > 0 && !next.some(r => r.review)) onStatementsParsed?.(summaries)
+    if (!next.some(r => r.review)) onStatementsParsed?.(next.flatMap(r => r.summary ?? []))
   }
 
   const handleSwitch = (entry: ParsedRequirement, list: number) => {

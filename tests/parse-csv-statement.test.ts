@@ -327,7 +327,7 @@ describe('parseCSVText: second review', () => {
     it.each(['DC', 'Posting', 'Category'])('asks about other values or blanks between them under "%s"', heading => {
       const { direction, rows } = asked(`Date,Description,Amount,${heading}\n1/1,Rent,100,D\n1/2,Pay,500,X`)
       expect(direction || rows.includes(3)).toBe(true)
-      expect(asked(`Date,Description,Amount,${heading}\n1/1,Rent,100,D\n1/2,Pay,500,C\n1/3,Fee,5,`)).toEqual({ direction: false, rows: [4], in: 505, out: 100 })
+      expect(asked(`Date,Description,Amount,${heading}\n1/1,Rent,100,D\n1/2,Pay,500,C\n1/3,Fee,5,`)).toEqual({ direction: true, rows: [4], in: 505, out: 100 })
     })
     it('does not take a cleared mark, or the kind of card or account, for a label', () => {
       for (const heading of ['Clr', 'Card Type', 'Account Type', 'Mark']) {
@@ -790,6 +790,122 @@ describe('parseCSVText: how plus and minus were read is always shown', () => {
       expect(accepted(csv)).toHaveLength(csv.split('\n').length - 1)
       // About one second for the longest. Looking at every row again for each row took 17 seconds for 100,000.
       expect(performance.now() - start).toBeLessThan(8_000)
+    }
+  }, 60_000)
+})
+
+describe('parseCSVText: decided for each account', () => {
+  const rowsOf = (csv: string) => {
+    const s = parseCSVText(csv)
+    const { transactions, lists = [] } = s.review?.reading ?? s
+    return { asked: lists.filter(l => l.asked).map(l => l.name), noted: lists.filter(l => !l.asked).map(l => l.name), amounts: transactions.map(t => t.amount), lists }
+  }
+
+  it('1: labels in one account do not settle another', () => {
+    const csv = 'Date,Account,Description,Type,Amount\n1/2,Checking,Rent,Debit,-100.00\n1/3,Visa Credit Card,Store,Sale,80.00'
+    expect(asked(csv)).toEqual({ direction: true, rows: [], in: 80, out: 100 })
+    const { review } = parseCSVText(csv)
+    expect(isOneQuestion(review!)).toBe(true)
+    expect(confirmReading(review!, 'reversed')).toMatchObject({ totalDebits: 180, totalCredits: 0 })
+    // The same without a card word, and with the card in a column that is not for accounts
+    expect(rowsOf(csv.replace('Visa Credit Card', 'Second'))).toMatchObject({ asked: ['Account Second'], noted: [] })
+    expect(rowsOf(csv.replace(',Account,', ',Product,')).asked).toHaveLength(1)
+  })
+
+  it('rows without a word next to rows with one always have a note', () => {
+    const s = parseCSVText('Date,Description,Type,Amount\n1/2,Rent,Debit,-100.00\n1/3,Store,Other,80.00')
+    expect(readingNotes(s)).toEqual(['Rows 2 to 3, rows without debit or credit: Amounts without a minus were counted as money in, amounts with a minus as money out.'])
+    expect(switchList(s, 0).transactions.map(t => t.amount)).toEqual([-100, -80])
+  })
+
+  it('rows that name no account belong to the only one there is', () => {
+    const csv = 'Date,Account,Description,Debit,Credit,Balance\n,,Opening balance,,,100.00\n1/2,A,Store,10.00,,100.00\n1/3,A,Fuel,20.00,,100.00'
+    expect(asked(csv)).toMatchObject({ rows: [2], out: 30 })
+  })
+
+  it('2: a plus or minus in its own column is no more than one on the amount', () => {
+    const csv = 'Credit Card Statement\nDate,Description,Sign,Amount\n1/1,Purchase,+,80.00\n1/2,Payment,-,20.00'
+    expect(asked(csv)).toEqual({ direction: true, rows: [], in: 80, out: 20 })
+    expect(asked(csv.replace('\n1/2,Payment,-,20.00', ''))).toMatchObject({ direction: true, in: 80 })
+    expect(asked(csv.replace('Credit Card Statement\n', ''))).toMatchObject({ direction: true })
+    expect(asked(csv.replace('Sign', 'DC'))).toMatchObject({ direction: true })
+    // With words it is settled
+    expect(rowsOf(csv.replace('+', 'Debit').replace('-', 'Credit'))).toMatchObject({ asked: [], noted: [], amounts: [-80, 20] })
+  })
+
+  it('3: a fee, tax or other currency is not the amount', () => {
+    for (const side of ['Fee Amount', 'Tax Amount', 'Foreign Amount', 'Original Currency Amount']) {
+      expect(rowsOf(`Date,Description,Amount (USD),${side}\n1/1,Store,-80.00,1.00\n1/2,Pay,500.00,0.00`).amounts, side).toEqual([-80, 500])
+      expect(rowsOf(`Date,Description,${side},Amount USD\n1/1,Store,1.00,-80.00`).amounts, side).toEqual([-80])
+    }
+    // The only amount there is
+    expect(rowsOf('Date,Description,Local Amount\n1/1,Store,-80.00\n1/2,Pay,500.00').amounts).toEqual([-80, 500])
+  })
+
+  it('4: a long list without a heading is read once', () => {
+    for (const n of [50_000, 200_000]) {
+      let balance = 1e6
+      const csv = Array.from({ length: n }, (_, i) => `1/2/2026,Row ${i},${i % 3 ? -1 : -2}.00,${(balance -= i % 3 ? 1 : 2)}.00`).join('\n')
+      const start = performance.now()
+      expect(parseCSVText(csv).transactions).toHaveLength(n)
+      expect(performance.now() - start).toBeLessThan(8_000)
+    }
+  }, 60_000)
+
+  it('many accounts take no longer than one', () => {
+    const csv = 'Date,Account,Description,Amount\n' + Array.from({ length: 50_000 }, (_, i) => `1/2/2026,A${i % 5000},Row,-1.00`).join('\n')
+    const start = performance.now()
+    const { review } = parseCSVText(csv)
+    expect(review!.reading.lists).toHaveLength(5000)
+    expect(confirmReading(review!, 'reversed').totalCredits).toBe(50_000)
+    expect(performance.now() - start).toBeLessThan(8_000)
+  }, 60_000)
+
+  it('two or three accounts in every mix of labels, signs, balance and card word', () => {
+    // Money in is plus. A card that only uses signs writes them the other way round.
+    const truth = [-100, 40, -7.5, 60]
+    interface Kind { says: 'words and signs' | 'words' | 'signs' | 'sign column' | 'some words'; balance: boolean; card: boolean }
+    const kinds: Kind[] = (['words and signs', 'words', 'signs', 'sign column', 'some words'] as const).flatMap(says =>
+      [false, true].flatMap(balance => [false, true].map(card => ({ says, balance, card }))))
+    const lines = ({ says, balance, card }: Kind, n: number) => {
+      const turn = card && says !== 'words and signs' && says !== 'some words' && says !== 'words' ? -1 : 1
+      let total = 1000
+      return truth.map((t, i) => {
+        total += t * turn
+        const word = says === 'words' || says === 'words and signs' || (says === 'some words' && i < 2)
+        const type = word ? (t < 0 ? 'Debit' : 'Credit') : says === 'sign column' ? (t * turn < 0 ? '-' : '+') : 'Other'
+        const amount = says === 'words' || says === 'sign column' ? Math.abs(t) : t * turn
+        return `1/${i + 1},${card ? 'Visa Card' : 'Bank'} ${n},Row ${i},${type},${amount.toFixed(2)},${balance ? total.toFixed(2) : ''}`
+      })
+    }
+    const check = (mix: Kind[], together: boolean) => {
+      const all = mix.map(lines)
+      const body = together ? all.flat() : truth.flatMap((_, i) => all.map(l => l[i]))
+      const csv = `Date,Account,Description,Type,Amount,Balance\n${body.join('\n')}`
+      const s = parseCSVText(csv)
+      const reading = s.review?.reading ?? s
+      expect(reading.transactions, `${s.problem}\n${csv}`).toHaveLength(truth.length * mix.length)
+      mix.forEach((kind, n) => {
+        const name = `Account ${kind.card ? 'Visa Card' : 'Bank'} ${n}`
+        const place = body.flatMap((l, i) => (l.split(',')[1] === name.slice(8) ? [i] : []))
+        const list = reading.lists?.find(l => l.name === name)
+        const got = place.map(i => reading.transactions[i].amount)
+        const settled = kind.says === 'words' || kind.says === 'words and signs'
+        const why = `${name} ${JSON.stringify(kind)}\n${csv}`
+        // Words settle it. Anything else is in a list, and a card or an unproven sign is asked about.
+        expect(list?.rows ?? [], why).toEqual(settled ? [] : kind.says === 'some words' ? place.slice(2) : place)
+        if (settled) expect(got, why).toEqual(truth)
+        else {
+          expect(list!.asked, why).toBe(kind.card || !(kind.balance || kind.says === 'some words'))
+          const right = kind.card && kind.says !== 'some words' ? switchList(reading, reading.lists!.indexOf(list!)) : reading
+          expect(place.map(i => right.transactions[i].amount), why).toEqual(truth)
+        }
+      })
+    }
+    for (const a of kinds) for (const b of kinds) {
+      check([a, b], true)
+      check([a, b], false)
+      for (const c of kinds) check([a, b, c], false)
     }
   }, 60_000)
 })

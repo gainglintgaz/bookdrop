@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback, lazy, Suspense } from 'react'
+import { useEffect, useRef, useState, useCallback, lazy, Suspense } from 'react'
 import { useParams, Link, useSearchParams } from 'react-router-dom'
 import { supabase } from '@/lib/supabase'
 import { isDemoMode } from '@/lib/mode'
@@ -36,11 +36,6 @@ import type { ReconciliationResult } from '@/lib/reconciliation'
 import { useAccountType } from '@/hooks/useAccountType'
 import type { WorkflowResult } from '@/lib/workflow-engine'
 import type { MonthlyInsights } from '@/lib/insights'
-import type { CategorizationReport } from '@/lib/categorization-engine'
-import type { CashFlowForecast } from '@/lib/cash-flow-forecast'
-import type { AuditReport } from '@/lib/duplicate-detector'
-import type { TrendReport } from '@/lib/trend-analysis'
-import type { PolicyReport } from '@/lib/expense-policy'
 
 // Lazy-loaded panel components — split into separate chunks
 const StatementParserPanel = lazy(() => import('@/components/practitioner/StatementParserPanel').then(m => ({ default: m.StatementParserPanel })))
@@ -65,6 +60,7 @@ import type { EngagementLetterWithSignature } from '@/types'
 import type { StatementSummary } from '@/lib/parse-bank-statement'
 import { switchList, TOTALS_NOTE } from '@/lib/parse-csv-statement'
 import { ReadingNotes } from '@/components/shared/ReadingNotes'
+import { analyzeStatements, NO_RESULTS, type StatementResults } from '@/lib/statement-results'
 import {
   ArrowLeft, FileText, Download, Copy, CheckCircle, Clock, Send, Archive,
   Pencil, Loader2, Calendar, Table, MessageSquare, ShieldCheck, AlertTriangle,
@@ -107,12 +103,10 @@ export function ClientDetailPage() {
   const [teamsCopied, setTeamsCopied] = useState(false)
   const [reconResult, setReconResult] = useState<ReconciliationResult | null>(null)
   const [parsedStatements, setParsedStatements] = useState<StatementSummary[]>([])
-  const [insights, setInsights] = useState<MonthlyInsights | null>(null)
-  const [categorizationReport, setCategorizationReport] = useState<CategorizationReport | null>(null)
-  const [cashForecast, setCashForecast] = useState<CashFlowForecast | null>(null)
-  const [auditReport, setAuditReport] = useState<AuditReport | null>(null)
-  const [trendReport, setTrendReport] = useState<TrendReport | null>(null)
-  const [policyReport, setPolicyReport] = useState<PolicyReport | null>(null)
+  const [results, setResults] = useState<StatementResults>(NO_RESULTS)
+  const latestStatements = useRef(parsedStatements)
+  /** A reconciliation or month-end result was removed because the amounts changed. */
+  const [runAgain, setRunAgain] = useState(false)
   const [deskStage, setDeskStage] = useState<PeriodDeskStage>(() => deskFromSearchParams(searchParams))
   const [openExceptionCount, setOpenExceptionCount] = useState(0)
   const [openConfirmCount, setOpenConfirmCount] = useState(0)
@@ -322,6 +316,35 @@ export function ClientDetailPage() {
       reconciliation: reconResult ?? undefined,
       bookkeeperName: user?.email ?? undefined,
     })
+  }
+
+  const handleStatementsParsed = async (statements: StatementSummary[]) => {
+    latestStatements.current = statements
+    setParsedStatements(statements)
+    if (reconResult || workflowResult) setRunAgain(true)
+    setReconResult(null)
+    setWorkflowResult(null)
+    setResults(NO_RESULTS)
+    const next = await analyzeStatements(statements, period.year, period.month)
+    if (latestStatements.current === statements) setResults(next)
+  }
+
+  // A run that started before the amounts changed must not bring the old ones back
+  const keepReconResult = (result: ReconciliationResult | null) => {
+    if (latestStatements.current !== parsedStatements) return setRunAgain(true)
+    setReconResult(result)
+    setRunAgain(false)
+  }
+  const keepWorkflowResult = (result: WorkflowResult | null) => {
+    if (latestStatements.current !== parsedStatements) return setRunAgain(true)
+    setWorkflowResult(result)
+    setRunAgain(false)
+  }
+
+  const handleRunReconciliation = async () => {
+    const reconMod = await import('@/lib/reconciliation')
+    const result = parsedStatements.length > 0 ? reconMod.reconcileFromParsedStatements(parsedStatements, requirements) : null
+    keepReconResult(result ?? reconMod.getDemoReconciliation())
   }
 
   const handleSendReminder = async () => {
@@ -597,50 +620,13 @@ export function ClientDetailPage() {
             period={period}
             parsedStatements={parsedStatements}
             reconResult={reconResult}
-            onSetReconResult={setReconResult}
-            onStatementsParsed={async (stmts) => {
-              setParsedStatements(stmts)
-              if (stmts.length > 0) {
-                const allTxns = stmts.flatMap(s => s.transactions).map(t => ({
-                  date: t.date,
-                  description: t.description,
-                  amount: Math.abs(t.amount),
-                  type: (t.amount >= 0 ? 'credit' : 'debit') as 'credit' | 'debit',
-                  category: t.category,
-                }))
-                const [insightsMod, catMod, cfMod, auditMod, trendMod, policyMod] = await Promise.all([
-                  import('@/lib/insights'),
-                  import('@/lib/categorization-engine'),
-                  import('@/lib/cash-flow-forecast'),
-                  import('@/lib/duplicate-detector'),
-                  import('@/lib/trend-analysis'),
-                  import('@/lib/expense-policy'),
-                ])
-                setInsights(insightsMod.generateInsights(stmts, period.year, period.month))
-                setCategorizationReport(catMod.categorizeTransactions(allTxns))
-                setCashForecast(cfMod.generateCashFlowForecast(stmts, period.year, period.month))
-                setAuditReport(auditMod.runAuditChecks(allTxns))
-                setTrendReport(trendMod.analyzeTrends(stmts))
-                setPolicyReport(policyMod.checkExpensePolicy(allTxns))
-              }
-            }}
-            onRunReconciliation={async () => {
-              const reconMod = await import('@/lib/reconciliation')
-              if (parsedStatements.length > 0) {
-                const result = reconMod.reconcileFromParsedStatements(parsedStatements, requirements)
-                setReconResult(result ?? reconMod.getDemoReconciliation())
-              } else {
-                setReconResult(reconMod.getDemoReconciliation())
-              }
-            }}
-            insights={insights}
-            categorizationReport={categorizationReport}
-            cashForecast={cashForecast}
-            auditReport={auditReport}
-            trendReport={trendReport}
-            policyReport={policyReport}
+            onSetReconResult={keepReconResult}
+            onStatementsParsed={handleStatementsParsed}
+            onRunReconciliation={handleRunReconciliation}
+            {...results}
+            runAgain={runAgain}
             workflowResult={workflowResult}
-            onSetWorkflowResult={setWorkflowResult}
+            onSetWorkflowResult={keepWorkflowResult}
             focusSection="reconcile"
           />
         </Suspense>
@@ -653,7 +639,7 @@ export function ClientDetailPage() {
           period={period}
           reconResult={reconResult}
           parsedStatements={parsedStatements}
-          insights={insights}
+          insights={results.insights}
           bookkeeperName={user?.email ?? 'Bookkeeper'}
           packageDraft={packageDraft}
           onDownloadPackage={handleDownloadPackage}
@@ -695,50 +681,13 @@ export function ClientDetailPage() {
             period={period}
             parsedStatements={parsedStatements}
             reconResult={reconResult}
-            onSetReconResult={setReconResult}
-            onStatementsParsed={async (stmts) => {
-              setParsedStatements(stmts)
-              if (stmts.length > 0) {
-                const allTxns = stmts.flatMap(s => s.transactions).map(t => ({
-                  date: t.date,
-                  description: t.description,
-                  amount: Math.abs(t.amount),
-                  type: (t.amount >= 0 ? 'credit' : 'debit') as 'credit' | 'debit',
-                  category: t.category,
-                }))
-                const [insightsMod, catMod, cfMod, auditMod, trendMod, policyMod] = await Promise.all([
-                  import('@/lib/insights'),
-                  import('@/lib/categorization-engine'),
-                  import('@/lib/cash-flow-forecast'),
-                  import('@/lib/duplicate-detector'),
-                  import('@/lib/trend-analysis'),
-                  import('@/lib/expense-policy'),
-                ])
-                setInsights(insightsMod.generateInsights(stmts, period.year, period.month))
-                setCategorizationReport(catMod.categorizeTransactions(allTxns))
-                setCashForecast(cfMod.generateCashFlowForecast(stmts, period.year, period.month))
-                setAuditReport(auditMod.runAuditChecks(allTxns))
-                setTrendReport(trendMod.analyzeTrends(stmts))
-                setPolicyReport(policyMod.checkExpensePolicy(allTxns))
-              }
-            }}
-            onRunReconciliation={async () => {
-              const reconMod = await import('@/lib/reconciliation')
-              if (parsedStatements.length > 0) {
-                const result = reconMod.reconcileFromParsedStatements(parsedStatements, requirements)
-                setReconResult(result ?? reconMod.getDemoReconciliation())
-              } else {
-                setReconResult(reconMod.getDemoReconciliation())
-              }
-            }}
-            insights={insights}
-            categorizationReport={categorizationReport}
-            cashForecast={cashForecast}
-            auditReport={auditReport}
-            trendReport={trendReport}
-            policyReport={policyReport}
+            onSetReconResult={keepReconResult}
+            onStatementsParsed={handleStatementsParsed}
+            onRunReconciliation={handleRunReconciliation}
+            {...results}
+            runAgain={runAgain}
             workflowResult={workflowResult}
-            onSetWorkflowResult={setWorkflowResult}
+            onSetWorkflowResult={keepWorkflowResult}
           />
         </Suspense>
       )}
@@ -1145,6 +1094,7 @@ function AnalysisTab({
   policyReport,
   workflowResult,
   onSetWorkflowResult,
+  runAgain,
   focusSection,
 }: {
   requirements: RequirementWithUploads[]
@@ -1156,16 +1106,12 @@ function AnalysisTab({
   reconResult: ReconciliationResult | null
   onSetReconResult: (r: ReconciliationResult | null) => void
   onRunReconciliation: () => void
-  insights: MonthlyInsights | null
-  categorizationReport: CategorizationReport | null
-  cashForecast: CashFlowForecast | null
-  auditReport: AuditReport | null
-  trendReport: TrendReport | null
-  policyReport: PolicyReport | null
   workflowResult: WorkflowResult | null
   onSetWorkflowResult: (r: WorkflowResult | null) => void
+  /** Results were removed because the amounts changed. */
+  runAgain: boolean
   focusSection?: AnalysisSection
-}) {
+} & StatementResults) {
   const [section, setSection] = useState<AnalysisSection>(focusSection ?? 'parse')
   useEffect(() => {
     if (focusSection) setSection(focusSection)
@@ -1341,6 +1287,12 @@ function AnalysisTab({
           {workflowRunning ? 'Prep agent running…' : 'Run prep agent (allowlisted steps · human approve still required)'}
         </button>
       </div>
+
+      {runAgain && (
+        <p className="rounded-md border border-warning/40 bg-warning/5 px-3 py-2 text-xs text-gray-700">
+          The amounts changed. The reconciliation and the month-end result were removed. Please run them again.
+        </p>
+      )}
 
       {(hasParsed || workflowResult) && section !== 'parse' && (
         <div className="space-y-2">

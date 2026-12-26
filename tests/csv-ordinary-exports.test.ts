@@ -199,6 +199,21 @@ export const LAYOUTS: Layout[] = [
     '11/04/2026,FUEL,-20.50,964.50') },
   { name: 'Windows line ends and a byte order mark', amounts: [-1500, 2000], csv: '\uFEFF' + [
     'Date,Description,Debit,Credit', '11/03/2026,RENT,1500.00,', '11/04/2026,CLIENT PAYMENT,,2000.00'].join('\r\n') },
+  { name: 'Amount (USD) next to a fee', amounts: [-80, 500], asks: 'direction', csv: lines(
+    'Date,Description,Amount (USD),Fee Amount',
+    '11/02/2026,STORE,-80.00,1.50',
+    '11/10/2026,CLIENT PAYMENT,500.00,0.00') },
+  { name: 'Checking account with labels and a card without, in one list', amounts: [-1500, 2000, -80], asks: 'direction', readAs: [-1500, 2000, 80], csv: lines(
+    'Date,Account,Description,Type,Amount',
+    '11/03/2026,Checking,RENT,Debit,-1500.00',
+    '11/04/2026,Checking,CLIENT PAYMENT,Credit,2000.00',
+    '11/05/2026,Visa Credit Card,STORE,Sale,80.00') },
+  { name: 'Two accounts, each with its own balance', amounts: [-1500, 300, 2000, -45], noted: true, csv: lines(
+    'Date,Account Number,Description,Amount,Balance',
+    '11/03/2026,1111,RENT,-1500.00,3500.00',
+    '11/03/2026,2222,TRANSFER,300.00,1300.00',
+    '11/04/2026,1111,CLIENT PAYMENT,2000.00,5500.00',
+    '11/06/2026,2222,PHONE,-45.00,1255.00') },
   { name: 'Only money in, no signs', amounts: [2000, 300], asks: 'direction', csv: lines(
     'Date,Description,Amount',
     '11/03/2026,CLIENT PAYMENT,2000.00',
