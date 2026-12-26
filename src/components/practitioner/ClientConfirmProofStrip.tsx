@@ -16,14 +16,11 @@ interface Props {
 }
 
 export function ClientConfirmProofStrip({ clientId, bookkeeperId, uploads }: Props) {
-  const [summary, setSummary] = useState<ConfirmProofSummary | null>(null)
+  const [fetchedSummary, setSummary] = useState<ConfirmProofSummary | null>(null)
+  const summary = bookkeeperId ? fetchedSummary : summarizeConfirmProof([], uploads)
 
   useEffect(() => {
-    if (!bookkeeperId) {
-      // Still show upload-level stamps without events
-      setSummary(summarizeConfirmProof([], uploads))
-      return
-    }
+    if (!bookkeeperId) return
     let cancelled = false
     const uploadIds = uploads.map(u => u.id)
     void fetchPortalLineEventsForClient({ clientId, bookkeeperId, uploadIds }).then(events => {

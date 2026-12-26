@@ -1,7 +1,8 @@
 // src/hooks/useClients.ts
 // Fetches clients with their submission status for a given period.
 
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useCallback } from 'react'
+import { useInitialLoad } from '@/hooks/useInitialLoad'
 import { supabase } from '@/lib/supabase'
 import { isDemoMode } from '@/lib/mode'
 import { getDemoClients } from '@/lib/demo-data'
@@ -97,9 +98,7 @@ export function useClients(): UseClientsReturn {
     }
   }, [period.year, period.month])
 
-  useEffect(() => {
-    fetchAll()
-  }, [fetchAll])
+  useInitialLoad(fetchAll)
 
   return { clients, loading, error, period, setPeriod, refresh: fetchAll }
 }

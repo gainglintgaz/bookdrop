@@ -1,4 +1,5 @@
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useCallback } from 'react'
+import { useInitialLoad } from '@/hooks/useInitialLoad'
 import { useNavigate, useParams } from 'react-router-dom'
 import { supabase } from '@/lib/supabase'
 import { tenantConfig } from '@/lib/tenant.config'
@@ -86,9 +87,7 @@ export function EditClientPage() {
     }
   }, [clientId])
 
-  useEffect(() => {
-    loadClient()
-  }, [loadClient])
+  useInitialLoad(loadClient)
 
   const addRequirement = () => {
     setRequirements(prev => [

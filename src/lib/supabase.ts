@@ -14,7 +14,7 @@ if (isDemoMode) {
   const handler: ProxyHandler<Record<string, unknown>> = {
     get(_target, prop) {
       if (prop === 'then') return undefined // not a thenable
-      return (..._args: unknown[]) => new Proxy(chainable, handler)
+      return () => new Proxy(chainable, handler)
     },
   }
   // Make terminal calls resolve
@@ -24,7 +24,7 @@ if (isDemoMode) {
         // resolve with { data: null, error: null }
         return (resolve: (v: unknown) => void) => resolve(noop())
       }
-      return (..._args: unknown[]) => new Proxy(chainable, terminalHandler)
+      return () => new Proxy(chainable, terminalHandler)
     },
   }
   _supabase = new Proxy({} as Record<string, unknown>, {

@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef, useCallback } from 'react'
+import { useInitialLoad } from '@/hooks/useInitialLoad'
 import { useNavigate } from 'react-router-dom'
 import {
   Bell,
@@ -131,16 +132,7 @@ export function NotificationCenter({ className }: NotificationCenterProps) {
   }, [])
 
   // Fetch on mount
-  useEffect(() => {
-    void refresh()
-  }, [refresh])
-
-  // Refresh when opening
-  useEffect(() => {
-    if (open) {
-      void refresh()
-    }
-  }, [open, refresh])
+  useInitialLoad(refresh)
 
   // Close on outside click
   useEffect(() => {
@@ -185,7 +177,10 @@ export function NotificationCenter({ className }: NotificationCenterProps) {
     <div ref={panelRef} className={cn('relative', className)}>
       {/* Bell button */}
       <button
-        onClick={() => setOpen(prev => !prev)}
+        onClick={() => {
+          if (!open) void refresh()
+          setOpen(prev => !prev)
+        }}
         className="relative rounded-lg p-2 text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-700"
         aria-label="Notifications"
       >

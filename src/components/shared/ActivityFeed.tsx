@@ -1,4 +1,5 @@
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useCallback } from 'react'
+import { useInitialLoad } from '@/hooks/useInitialLoad'
 import { useNavigate } from 'react-router-dom'
 import {
   CheckCircle,
@@ -77,9 +78,7 @@ export function ActivityFeed({ maxItems = 10, className }: ActivityFeedProps) {
     setLoading(false)
   }, [maxItems])
 
-  useEffect(() => {
-    void load()
-  }, [load])
+  useInitialLoad(load)
 
   const handleClick = useCallback(
     (notification: AppNotification) => {

@@ -2,7 +2,8 @@
 // Public upload page — no auth required.
 // Clients reach this via their unique portal link: /upload/:token
 
-import { useEffect, useState, useCallback } from 'react'
+import { useState, useCallback } from 'react'
+import { useInitialLoad } from '@/hooks/useInitialLoad'
 import { useParams } from 'react-router-dom'
 import { fetchClientByToken, uploadDocumentFile, notifyBookkeeperOfUpload, fetchEngagementLettersForPortal, updateUploadAiEnrichment } from '@/lib/db'
 import { tenantConfig } from '@/lib/tenant.config'
@@ -49,9 +50,7 @@ export function UploadPage() {
     }
   }, [token])
 
-  useEffect(() => {
-    loadPortalData()
-  }, [loadPortalData])
+  useInitialLoad(loadPortalData)
 
   const refreshLetters = useCallback(async () => {
     if (!portalData || !token) return

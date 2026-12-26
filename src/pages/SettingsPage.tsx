@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState } from 'react'
 import { useAuthStore } from '@/stores/auth.store'
 import { supabase } from '@/lib/supabase'
 import { tenantConfig } from '@/lib/tenant.config'
@@ -25,9 +25,18 @@ export function SettingsPage() {
   const [error, setError] = useState<string | null>(null)
   const [billingLoading, setBillingLoading] = useState(false)
 
-  // Initialize from bookkeeper data
-  useEffect(() => {
-    if (!bookkeeper) return
+  // Reset the draft when an updated profile arrives, before showing the form.
+  const [previousProfile, setPreviousProfile] = useState<typeof bookkeeper>(null)
+  if (!bookkeeper) {
+    return (
+      <div className="flex h-full items-center justify-center py-20">
+        <LoadingSpinner size="lg" />
+      </div>
+    )
+  }
+
+  if (bookkeeper !== previousProfile) {
+    setPreviousProfile(bookkeeper)
     setFullName(bookkeeper.full_name)
     setPracticeName(bookkeeper.practice_name)
     setReplyToEmail(bookkeeper.reply_to_email)
@@ -35,7 +44,7 @@ export function SettingsPage() {
     setNotifyOnComplete(bookkeeper.notify_on_complete)
     setNotifyOnAnyUpload(bookkeeper.notify_on_any_upload)
     setNotifyOnLate(bookkeeper.notify_on_late)
-  }, [bookkeeper])
+  }
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -73,14 +82,6 @@ export function SettingsPage() {
     'mt-1 block w-full rounded-md border border-gray-300 px-3 py-2 text-sm',
     'focus:border-primary focus:ring-1 focus:ring-primary focus:outline-none',
   )
-
-  if (!bookkeeper) {
-    return (
-      <div className="flex h-full items-center justify-center py-20">
-        <LoadingSpinner size="lg" />
-      </div>
-    )
-  }
 
   return (
     <div className="mx-auto max-w-2xl p-6 lg:p-8">

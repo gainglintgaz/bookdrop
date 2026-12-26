@@ -1,7 +1,8 @@
 // PlaybookEditorPanel.tsx — Phase 4 editable playbooks.
 // Compose only allowlisted steps. Soft-delete. Run produces audit trail.
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useState } from 'react'
+import { useInitialLoad } from '@/hooks/useInitialLoad'
 import {
   BookOpen, ChevronDown, ChevronUp, Loader2, Play, Plus, Trash2, ListOrdered,
 } from 'lucide-react'
@@ -84,13 +85,13 @@ export function PlaybookEditorPanel({
     }
   }, [bookkeeperId, clientId])
 
-  useEffect(() => {
-    void refresh()
-  }, [refresh])
+  useInitialLoad(refresh)
 
-  useEffect(() => {
-    if (selected) setEditSteps([...selected.step_ids])
-  }, [selected?.id, selected?.step_ids])
+  const [previousSelection, setPreviousSelection] = useState(selected)
+  if (selected !== previousSelection) {
+    setPreviousSelection(selected)
+    setEditSteps(selected ? [...selected.step_ids] : [])
+  }
 
   function moveStep(list: PlaybookStepId[], index: number, dir: -1 | 1): PlaybookStepId[] {
     const next = [...list]

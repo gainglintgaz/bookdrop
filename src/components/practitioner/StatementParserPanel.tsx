@@ -151,18 +151,19 @@ export function StatementParserPanel({ requirements, clientName, year, month, on
       return [...filtered, entry]
     })
 
+    // The pending entry is already in React state. Publish a fresh result.
+    let parsed: ParsedRequirement
     try {
       const summary = await parseBankStatementPDF(file)
-      entry.summary = summary
-      entry.parsing = false
+      parsed = { ...entry, summary, parsing: false }
     } catch (err) {
-      entry.error = err instanceof Error ? err.message : 'Failed to parse document'
-      entry.parsing = false
+      const error = err instanceof Error ? err.message : 'Failed to parse document'
+      parsed = { ...entry, error, parsing: false }
     }
 
     setResults(prev => {
       const filtered = prev.filter(r => r.requirementId !== requirementId)
-      return [...filtered, entry]
+      return [...filtered, parsed]
     })
 
     // Expand the result
@@ -173,7 +174,7 @@ export function StatementParserPanel({ requirements, clientName, year, month, on
       const allSummaries = results
         .filter(r => r.summary && r.requirementId !== requirementId)
         .map(r => r.summary!)
-      if (entry.summary) allSummaries.push(entry.summary)
+      if (parsed.summary) allSummaries.push(parsed.summary)
       onStatementsParsed(allSummaries)
     }
   }

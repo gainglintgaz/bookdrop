@@ -2,6 +2,7 @@
 // Slide-out chat panel for bookkeeper <-> client messaging
 
 import { useState, useEffect, useRef, useCallback } from 'react'
+import { useInitialLoad } from '@/hooks/useInitialLoad'
 import { X, Send, Paperclip, CheckCheck, MessageSquare, Loader2 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { fetchMessages, sendMessage, markAsRead } from '@/lib/messages'
@@ -76,9 +77,7 @@ export function MessagePanel({
   }, [clientId, senderType])
 
   // Initial load
-  useEffect(() => {
-    loadMessages()
-  }, [loadMessages])
+  useInitialLoad(loadMessages)
 
   // Auto-scroll when messages change
   useEffect(() => {
