@@ -1,3 +1,4 @@
+import { relativeTime } from '../../lib/display-format'
 import { useState, useEffect, useCallback } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
@@ -37,27 +38,6 @@ const ICON_MAP: Record<NotificationType, FeedIconConfig> = {
   milestone: { icon: Trophy, colorClass: 'text-purple-600', dotClass: 'bg-purple-500' },
 }
 
-// ─── RELATIVE TIME ──────────────────────────────────────────────────────────
-
-function relativeTime(iso: string): string {
-  const now = Date.now()
-  const then = new Date(iso).getTime()
-  const diffMs = now - then
-  const diffMin = Math.floor(diffMs / 60_000)
-
-  if (diffMin < 1) return 'Just now'
-  if (diffMin < 60) return `${diffMin}m ago`
-
-  const diffHrs = Math.floor(diffMin / 60)
-  if (diffHrs < 24) return `${diffHrs}h ago`
-
-  const diffDays = Math.floor(diffHrs / 24)
-  if (diffDays === 1) return 'Yesterday'
-  if (diffDays < 7) return `${diffDays}d ago`
-
-  return new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
-}
-
 // ─── COMPONENT ──────────────────────────────────────────────────────────────
 
 interface ActivityFeedProps {
@@ -66,20 +46,16 @@ interface ActivityFeedProps {
 }
 
 export function ActivityFeed({ maxItems = 10, className }: ActivityFeedProps) {
-  const [items, setItems] = useState<AppNotification[]>([])
-  const [loading, setLoading] = useState(true)
+  const [notifications, setNotifications] = useState<AppNotification[] | null>(null)
   const navigate = useNavigate()
 
-  const load = useCallback(async () => {
-    setLoading(true)
-    const all = await fetchNotifications()
-    setItems(all.slice(0, maxItems))
-    setLoading(false)
-  }, [maxItems])
-
   useEffect(() => {
-    void load()
-  }, [load])
+    let active = true
+    void fetchNotifications().then(items => {
+      if (active) setNotifications(items)
+    })
+    return () => { active = false }
+  }, [])
 
   const handleClick = useCallback(
     (notification: AppNotification) => {
@@ -90,7 +66,7 @@ export function ActivityFeed({ maxItems = 10, className }: ActivityFeedProps) {
     [navigate],
   )
 
-  if (loading) {
+  if (notifications === null) {
     return (
       <div className={cn('rounded-xl border border-gray-200 bg-white p-6', className)}>
         <h3 className="mb-4 text-sm font-semibold text-gray-900">Recent Activity</h3>
@@ -109,6 +85,7 @@ export function ActivityFeed({ maxItems = 10, className }: ActivityFeedProps) {
     )
   }
 
+  const items = notifications.slice(0, maxItems)
   return (
     <div className={cn('rounded-xl border border-gray-200 bg-white p-6', className)}>
       <h3 className="mb-4 text-sm font-semibold text-gray-900">Recent Activity</h3>
