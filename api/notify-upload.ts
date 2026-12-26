@@ -53,6 +53,13 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     if (clientErr) throw new Error(clientErr.message)
     if (!client) return res.status(404).json({ error: 'Client not found' })
 
+    const respondDisabled = () =>
+      res.status(200).json({ success: true, notified: false, reason: 'Notifications disabled for this event' })
+
+    if (!bookkeeper.notify_on_any_upload && !bookkeeper.notify_on_complete) {
+      return respondDisabled()
+    }
+
     // Check completion status
     const { data: requirements } = await supabaseAdmin
       .from('document_requirements')
@@ -75,7 +82,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     const shouldNotify = bookkeeper.notify_on_any_upload || (isComplete && bookkeeper.notify_on_complete)
 
     if (!shouldNotify) {
-      return res.status(200).json({ success: true, notified: false, reason: 'Notifications disabled for this event' })
+      return respondDisabled()
     }
 
     // Build email
