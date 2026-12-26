@@ -3,6 +3,7 @@ import { useNavigate, useParams } from 'react-router-dom'
 import { supabase } from '@/lib/supabase'
 import { tenantConfig } from '@/lib/tenant.config'
 import { cn } from '@/lib/utils'
+import { findRemovableRequirements, RequirementHasUploadsError } from '@/lib/requirement-removal'
 import { LoadingSpinner } from '@/components/shared/LoadingSpinner'
 import { ErrorState } from '@/components/shared/ErrorState'
 import type { Client, DocumentRequirement, DocType } from '@/types'
@@ -14,6 +15,10 @@ interface RequirementDraft {
   label: string
   doc_type: DocType
   required: boolean
+}
+
+function toDraft(r: DocumentRequirement): RequirementDraft {
+  return { key: nextKey(), id: r.id, label: r.label, doc_type: r.doc_type, required: r.required }
 }
 
 let keyCounter = 1000
@@ -70,15 +75,7 @@ export function EditClientPage() {
 
       if (reqErr) throw new Error(reqErr.message)
 
-      setRequirements(
-        (reqs ?? []).map((r: DocumentRequirement) => ({
-          key: nextKey(),
-          id: r.id,
-          label: r.label,
-          doc_type: r.doc_type,
-          required: r.required,
-        })),
-      )
+      setRequirements((reqs ?? []).map(toDraft))
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Failed to load client')
     } finally {
@@ -115,6 +112,10 @@ export function EditClientPage() {
     setSubmitting(true)
 
     try {
+      // Check removed requirements first, so a refusal happens before anything is saved
+      const keptIds = new Set(requirements.flatMap(r => (r.id ? [r.id] : [])))
+      const toDelete = (await findRemovableRequirements(client.id, keptIds)).map(r => r.id)
+
       // Update client row
       const { error: updateErr } = await supabase
         .from('clients')
@@ -131,14 +132,6 @@ export function EditClientPage() {
       if (updateErr) throw new Error(updateErr.message)
 
       // Delete removed requirements (those with existing IDs no longer in the list)
-      const { data: existingReqs } = await supabase
-        .from('document_requirements')
-        .select('id')
-        .eq('client_id', client.id)
-
-      const currentIds = new Set(requirements.filter(r => r.id).map(r => r.id))
-      const toDelete = (existingReqs ?? []).filter(r => !currentIds.has(r.id)).map(r => r.id)
-
       if (toDelete.length > 0) {
         const { error: delErr } = await supabase
           .from('document_requirements')
@@ -175,6 +168,10 @@ export function EditClientPage() {
 
       navigate(`/clients/${client.id}`)
     } catch (err: unknown) {
+      if (err instanceof RequirementHasUploadsError) {
+        setRequirements(prev => [...prev, ...err.requirements.map(toDraft)])
+        window.scrollTo({ top: 0 }) // the message is shown at the top of the form
+      }
       setError(err instanceof Error ? err.message : 'Failed to save')
     } finally {
       setSubmitting(false)
