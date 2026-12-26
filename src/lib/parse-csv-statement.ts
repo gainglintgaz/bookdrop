@@ -239,8 +239,8 @@ const CREDIT_HEADING = /\b(credits?|cr|deposits?|money in|paid in)\b/
 const NOT_MONEY_HEADING = /\b(balance|bal|limit|card|number|no|score|available)\b/
 /** An amount next to the main one: a fee, a tax, or the amount before it was exchanged. */
 const SIDE_AMOUNT_HEADING = /\b(foreign|original|transaction currency|exchange|fx|tax|vat|fees?)\b/
-/** The amount in the currency of the account itself. */
-const OWN_AMOUNT_HEADING = /\b(account|acct|billing|billed|local|posted|settled|settlement)\b/
+/** The amount in the currency of the account itself. Not "local": on cards that is often the shop's currency. */
+const OWN_AMOUNT_HEADING = /\b(account|acct|billing|billed|posted|settled|settlement)\b/
 /** Not the account that the file is about, but the one on the other side. */
 const OTHER_ACCOUNT_HEADING = /\b(counter ?party|payee|beneficiary|recipient|destination|to|other)\b/
 const DESCRIPTION_HEADINGS = [

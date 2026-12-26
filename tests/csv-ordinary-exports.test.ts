@@ -258,7 +258,7 @@ describe('ordinary export layouts', () => {
 
 /** Every heading word the reader knows for an account, an amount, a fee or another currency, in every layout it fits. */
 describe('ordinary export layouts with other heading words', () => {
-  const OWN = ['Account Amount', 'Amount (Account Currency)', 'Acct Amt', 'Billing Amount', 'Billed Amount', 'Local Amount', 'Local Currency Amount', 'Posted Amount', 'Settled Amount', 'Settlement Amount']
+  const OWN = ['Account Amount', 'Amount (Account Currency)', 'Acct Amt', 'Billing Amount', 'Billed Amount', 'Posted Amount', 'Settled Amount', 'Settlement Amount']
   const PLAIN = ['Amount', 'Transaction Amount', 'Amount (USD)', 'Amt', 'Value', 'Net Amount']
   const SIDE = ['Fee Amount', 'Fees Amount', 'Tax Amount', 'VAT Amount', 'Foreign Amount', 'Foreign Currency Amount', 'Original Amount', 'Original Currency Amount', 'Transaction Currency Amount', 'Exchange Amount', 'FX Amount']
   const ACCOUNT = ['Account', 'Acct', 'Account Number', 'Acct No.', 'Account Name', 'Account Type', 'Account ID', 'Source Account', 'Bank Account', 'From Account', 'Account Nickname']
@@ -324,7 +324,7 @@ describe('ordinary export layouts with other heading words', () => {
   })
 
   it('two amounts that may both be meant: asks, unless they are the same or the balance settles it', () => {
-    for (const t of withAmount) for (const [name, second] of [['Amount', 'Net Amount'], ['Amount', 'Transaction Amount'], ['Amount', 'Amount (USD)'], ['Billing Amount', 'Amount'], ['Local Amount', 'Net Amount'], ['Posted Amount', 'Billed Amount']]) {
+    for (const t of withAmount) for (const [name, second] of [['Amount', 'Net Amount'], ['Amount', 'Transaction Amount'], ['Amount', 'Amount (USD)'], ['Billing Amount', 'Amount'], ['Local Amount', 'Net Amount'], ['Local Amount', 'Transaction Amount'], ['Local Currency Amount', 'Transaction Amount'], ['Posted Amount', 'Billed Amount']]) {
       for (const csv of both(t, rename(t, name), second, other)) {
         const s = parseCSVText(csv)
         const chosen = s.review?.reading ?? s
