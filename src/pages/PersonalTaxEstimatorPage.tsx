@@ -3,6 +3,7 @@
 // NO business income, NO Schedule C, NO self-employment.
 // 100% client-side. No data sent anywhere.
 
+import { formatWholeDollars as formatCurrency } from '../lib/display-format'
 import { useState, useCallback } from 'react'
 import { Link } from 'react-router-dom'
 import { cn } from '@/lib/utils'
@@ -34,15 +35,6 @@ import {
   Lock,
   ShieldCheck,
 } from 'lucide-react'
-
-function formatCurrency(amount: number): string {
-  return new Intl.NumberFormat('en-US', {
-    style: 'currency',
-    currency: 'USD',
-    minimumFractionDigits: 0,
-    maximumFractionDigits: 0,
-  }).format(amount)
-}
 
 export function PersonalTaxEstimatorPage() {
   const [filingStatus, setFilingStatus] = useState<FilingStatus>('single')

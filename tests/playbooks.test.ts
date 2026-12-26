@@ -17,44 +17,12 @@ import {
   updatePlaybook,
 } from '../src/lib/workflows/playbooks'
 import { executePlaybook } from '../src/lib/workflows/run-playbook'
-import type { StatementSummary } from '../src/lib/parse-bank-statement'
+import { makeStatement } from './statement-fixture'
 import type { RequirementWithUploads } from '../src/types'
 
 // Force demo-like localStorage path via demo bookkeeper id
 const BK = 'demo-bk-playbook-test'
 const CLIENT = 'client-playbook-test'
-
-function makeStatement(): StatementSummary {
-  return {
-    bankName: 'Chase',
-    statementType: 'bank',
-    startDate: '2026-07-01',
-    endDate: '2026-07-31',
-    openingBalance: 1000,
-    closingBalance: 1100,
-    totalCredits: 500,
-    totalDebits: 400,
-    pageCount: 1,
-    transactions: [
-      {
-        date: '2026-07-05',
-        description: 'AWS SERVICES',
-        amount: -50,
-        balance: 950,
-        category: 'Software',
-        raw: 'AWS SERVICES -50.00',
-      },
-      {
-        date: '2026-07-06',
-        description: 'OFFICE DEPOT',
-        amount: -30,
-        balance: 920,
-        category: 'Office',
-        raw: 'OFFICE DEPOT -30.00',
-      },
-    ],
-  }
-}
 
 function makeReqs(): RequirementWithUploads[] {
   return [{

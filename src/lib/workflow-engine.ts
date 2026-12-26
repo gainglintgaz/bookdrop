@@ -10,6 +10,7 @@
 //   5. Generate summary & readiness score
 //   6. Produce bookkeeper-ready package
 
+import { scoreToGrade } from './workflows/grade'
 import type { StatementSummary, ParsedTransaction } from './parse-bank-statement'
 import { categorizeTransactions } from './categorization-engine'
 import type { CategorizationReport } from './categorization-engine'
@@ -99,22 +100,6 @@ function calcReadinessScore(
   const anomalyScore = Math.max(0, 20 - anomaliesFound * 4)
 
   return Math.round(Math.min(100, catScore + dupScore + taxScore + anomalyScore))
-}
-
-function scoreToGrade(score: number): string {
-  if (score >= 97) return 'A+'
-  if (score >= 93) return 'A'
-  if (score >= 90) return 'A-'
-  if (score >= 87) return 'B+'
-  if (score >= 83) return 'B'
-  if (score >= 80) return 'B-'
-  if (score >= 77) return 'C+'
-  if (score >= 73) return 'C'
-  if (score >= 70) return 'C-'
-  if (score >= 67) return 'D+'
-  if (score >= 63) return 'D'
-  if (score >= 60) return 'D-'
-  return 'F'
 }
 
 /** Estimate hours a bookkeeper would spend doing this manually */
