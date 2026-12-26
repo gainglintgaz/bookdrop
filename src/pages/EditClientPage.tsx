@@ -3,7 +3,7 @@ import { useNavigate, useParams } from 'react-router-dom'
 import { supabase } from '@/lib/supabase'
 import { tenantConfig } from '@/lib/tenant.config'
 import { cn } from '@/lib/utils'
-import { findRemovableRequirements, RequirementHasUploadsError } from '@/lib/requirement-removal'
+import { saveClientEdits, RequirementHasUploadsError } from '@/lib/requirement-removal'
 import { LoadingSpinner } from '@/components/shared/LoadingSpinner'
 import { ErrorState } from '@/components/shared/ErrorState'
 import type { Client, DocumentRequirement, DocType } from '@/types'
@@ -112,59 +112,18 @@ export function EditClientPage() {
     setSubmitting(true)
 
     try {
-      // Check removed requirements first, so a refusal happens before anything is saved
-      const keptIds = new Set(requirements.flatMap(r => (r.id ? [r.id] : [])))
-      const toDelete = (await findRemovableRequirements(client.id, keptIds)).map(r => r.id)
-
-      // Update client row
-      const { error: updateErr } = await supabase
-        .from('clients')
-        .update({
+      await saveClientEdits(
+        client.id,
+        {
           business_name: businessName.trim(),
           contact_name: contactName.trim() || null,
           contact_email: contactEmail.trim(),
           notes_for_client: notesForClient.trim() || null,
           notes_private: notesPrivate.trim() || null,
           is_active: isActive,
-        })
-        .eq('id', client.id)
-
-      if (updateErr) throw new Error(updateErr.message)
-
-      // Delete removed requirements (those with existing IDs no longer in the list)
-      if (toDelete.length > 0) {
-        const { error: delErr } = await supabase
-          .from('document_requirements')
-          .delete()
-          .in('id', toDelete)
-        if (delErr) throw new Error(delErr.message)
-      }
-
-      // Upsert requirements
-      const validReqs = requirements.filter(r => r.label.trim())
-      for (let i = 0; i < validReqs.length; i++) {
-        const req = validReqs[i]
-        if (req.id) {
-          // Update existing
-          const { error: upErr } = await supabase
-            .from('document_requirements')
-            .update({ label: req.label.trim(), doc_type: req.doc_type, required: req.required, sort_order: i })
-            .eq('id', req.id)
-          if (upErr) throw new Error(upErr.message)
-        } else {
-          // Insert new
-          const { error: insErr } = await supabase
-            .from('document_requirements')
-            .insert({
-              client_id: client.id,
-              label: req.label.trim(),
-              doc_type: req.doc_type,
-              required: req.required,
-              sort_order: i,
-            })
-          if (insErr) throw new Error(insErr.message)
-        }
-      }
+        },
+        requirements,
+      )
 
       navigate(`/clients/${client.id}`)
     } catch (err: unknown) {
