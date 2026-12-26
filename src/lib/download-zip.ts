@@ -47,26 +47,28 @@ export async function downloadUploadsAsZip(
     return missing
   }
 
-  // Add to ZIP with deduplication
+  // Add to ZIP under names that are still free. Upper and lower case count as the same
+  // name, because Windows and macOS would overwrite one file with the other.
   const usedNames = new Set<string>()
-  for (const result of downloadResults) {
-    if (!result) continue
-    const original = result.originalName
-    const ext = original.includes('.') ? '.' + original.split('.').pop() : ''
-    const base = original.includes('.') ? original.slice(0, original.lastIndexOf('.')) : original
+  const freeName = (original: string): string => {
+    const dot = original.lastIndexOf('.')
+    const base = dot === -1 ? original : original.slice(0, dot)
+    const ext = dot === -1 ? '' : original.slice(dot)
     let filename = original
-    let counter = 1
-    while (usedNames.has(filename)) {
-      counter++
+    for (let counter = 2; usedNames.has(filename.toLowerCase()); counter++) {
       filename = `${base} (${counter})${ext}`
     }
-    usedNames.add(filename)
-    zip.file(filename, result.data)
+    usedNames.add(filename.toLowerCase())
+    return filename
+  }
+
+  for (const result of downloadResults) {
+    if (result) zip.file(freeName(result.originalName), result.data)
   }
 
   if (missing.length > 0) {
     zip.file(
-      'MISSING FILES.txt',
+      freeName('MISSING FILES.txt'),
       `This ZIP is not complete. These files could not be downloaded:\r\n\r\n${missing.join('\r\n')}\r\n`,
     )
   }

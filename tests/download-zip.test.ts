@@ -54,3 +54,16 @@ it('says nothing when every file is there, and keeps equal names apart', async (
   expect(alert).not.toHaveBeenCalled()
   expect(await namesInZip()).toEqual(['scan.jpg', 'scan (2).jpg'])
 })
+
+it.each(['MISSING FILES.txt', 'missing files.TXT'])('keeps a client file called "%s" next to the note', async name => {
+  await downloadUploadsAsZip([upload(name), upload('Missing Files (2).txt'), upload('gone.pdf')], 'acme.zip')
+  expect(await namesInZip()).toEqual([name, 'Missing Files (2).txt', 'MISSING FILES (3).txt'])
+  const zip = await JSZip.loadAsync(await saved!.arrayBuffer())
+  expect(await zip.file(name)!.async('uint8array')).toEqual(new Uint8Array([1]))
+  expect(await zip.file('MISSING FILES (3).txt')!.async('string')).toContain('gone.pdf')
+})
+
+it('keeps client files apart whose names differ only in upper and lower case', async () => {
+  await downloadUploadsAsZip([upload('Scan.jpg'), upload('scan.JPG')], 'acme.zip')
+  expect(await namesInZip()).toEqual(['Scan.jpg', 'scan (2).JPG'])
+})
