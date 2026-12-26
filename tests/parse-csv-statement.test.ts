@@ -180,3 +180,113 @@ describe('parseCSVText keeps files that already worked', () => {
     expect({ in: s.totalCredits, out: s.totalDebits }).toEqual({ in: 4500, out: 7625.3 })
   })
 })
+
+describe('parseCSVText: review findings', () => {
+  /** Refused means: a reason, no rows and no totals. */
+  const reason = (csv: string) => {
+    const s = parseCSVText(csv)
+    expect({ n: s.transactions.length, in: s.totalCredits, out: s.totalDebits }).toEqual({ n: 0, in: 0, out: 0 })
+    expect(s.problem).toBeTruthy()
+    return s.problem!
+  }
+  const clean = (csv: string) => {
+    expect(parseCSVText(csv).problem).toBeUndefined()
+    return totals(csv)
+  }
+
+  describe('1a: records, not lines', () => {
+    it('keeps a row whose quoted text runs over two lines', () => {
+      const csv = 'Date,Description,Amount\n1/1,"Store\nEast",-20\n1/2,"Say ""hi""\r\nagain",50'
+      expect(clean(csv)).toEqual({ in: 50, out: 20 })
+      expect(rows(csv).map(r => r[1])).toEqual(['Store East', 'Say "hi" again'])
+    })
+    it('reads an inch mark inside unquoted text', () => {
+      expect(clean('Date,Description,Amount\n1/1,PIPE 5" STEEL,-20\n1/2,DEPOSIT,50')).toEqual({ in: 50, out: 20 })
+    })
+    it('refuses when a quote is never closed or closes in an odd place', () => {
+      reason('Date,Description,Amount\n1/1,"Store,-20\n1/2,DEPOSIT,50')
+      reason('Date,Description,Amount\n1/1,"Store,-20\n1/2,"DEPOSIT",50')
+    })
+    it('reads a file with one row and no heading, or says why not', () => {
+      expect(clean('1/1/2026,RENT,-20.00')).toEqual({ in: 0, out: 20 })
+    })
+  })
+
+  describe('1b: balance rows are not money in or out', () => {
+    it.each([
+      'Opening Balance', 'CLOSING BALANCE', 'Beginning balance as of 04/01/2026', 'Ending Balance on Apr 30',
+      'Balance forward', 'Balance brought forward', 'Previous balance', 'Available Balance', 'Closing ledger balance',
+    ])('skips "%s"', label => {
+      expect(clean(`Date,Description,Amount\n1/1,${label},1000\n1/2,Rent,-100`)).toEqual({ in: 0, out: 100 })
+    })
+    it.each([
+      'Balance transfer', 'Credit card balance payment', 'Payment of closing balance', 'Current balance payment',
+      'NEW BALANCE STORE 0123', 'Balance Yoga Studio',
+    ])('counts "%s"', label => {
+      expect(clean(`Date,Description,Amount\n1/1,${label},-1000\n1/2,Rent,-100`)).toEqual({ in: 0, out: 1100 })
+    })
+    it('refuses when a row may or may not be a balance', () => {
+      expect(reason('Date,Description,Amount\n1/1,Opening balance checking 1234,1000\n1/2,Rent,-100')).toMatch(/balance/i)
+      expect(reason('Date,Description,Amount\n1/1,New balance,1000\n1/2,Rent,-100')).toMatch(/balance/i)
+    })
+    it('skips balance rows in debit and credit files too', () => {
+      expect(clean('Date,Description,Debit,Credit\n1/1,Opening Balance,,1000\n1/2,Rent,100,')).toEqual({ in: 0, out: 100 })
+    })
+  })
+
+  describe('1c: no heading', () => {
+    it('refuses two number columns when nothing shows which is the balance', () => {
+      reason('1/1,Rent,900.00,-100.00')
+      reason('1/1,Rent,900.00,-100.00\n1/2,Fee,850.00,-20.00')
+      reason('1/1,Deposit,100,900.50\n1/2,Deposit,100,1200.50')
+    })
+    it('uses them when every balance follows from the amount, in either column order', () => {
+      const amountFirst = '1/1,Rent,-100.00,900.00\n1/2,Fee,-20.00,880.00\n1/3,Pay,50.00,930.00'
+      const balanceFirst = '1/1,Rent,900.00,-100.00\n1/2,Fee,880.00,-20.00\n1/3,Pay,930.00,50.00'
+      const newestFirst = '1/3,Pay,50.00,930.00\n1/2,Fee,-20.00,880.00\n1/1,Rent,-100.00,900.00'
+      for (const csv of [amountFirst, balanceFirst, newestFirst]) expect(clean(csv)).toEqual({ in: 50, out: 120 })
+    })
+    it('refuses one column of amounts without any sign', () => {
+      reason('1/1/2026,RENT,1500.00\n1/2/2026,PAY,2000.00')
+    })
+  })
+
+  describe('1d: a second heading', () => {
+    it('reads the columns again when they are swapped', () => {
+      const csv = 'Date,Description,Debit,Credit\n1/1,Rent,100,\nDate,Description,Credit,Debit\n1/2,Pay,500,\n1/3,Fee,,20'
+      expect(clean(csv)).toEqual({ in: 500, out: 120 })
+    })
+    it('refuses a second heading it does not understand', () => {
+      expect(reason('Date,Description,Amount\n1/1,Rent,-100\nDate,Description,Alpha,Beta\n1/2,Pay,500,1')).toMatch(/heading/i)
+      expect(reason('Date,Description,Debit,Credit\n1/1,Rent,100,\nWhen,Description,Credit,Debit\n1/2,Pay,500,')).toMatch(/heading/i)
+    })
+    it('refuses when transactions stand above the first heading', () => {
+      reason('1/1,Rent,-100.00\nDate,Description,Amount\n1/2,Pay,500')
+    })
+  })
+
+  describe('1e: a column that says debit or credit', () => {
+    it.each(['Debit/Credit', 'D/C', 'Type', 'CR/DR', 'Credit Debit Indicator'])('uses "%s"', heading => {
+      expect(clean(`Date,Description,Amount,${heading}\n1/1,Rent,100,D\n1/2,Pay,500,C`)).toEqual({ in: 500, out: 100 })
+      expect(clean(`Date,Description,Amount,${heading}\n1/1,Rent,100,Debit\n1/2,Pay,500,Credit`)).toEqual({ in: 500, out: 100 })
+    })
+    it.each(['Debit/Credit', 'D/C', 'Type'])('refuses unclear values under "%s"', heading => {
+      expect(reason(`Date,Description,Amount,${heading}\n1/1,Rent,100,D\n1/2,Pay,500,X`)).toMatch(/debit or credit/i)
+      reason(`Date,Description,Amount,${heading}\n1/1,Rent,100,D\n1/2,Pay,500,`)
+    })
+    it('refuses when the label and the sign disagree', () => {
+      reason('Date,Description,Amount,Type\n1/1,Rent,-100,Debit\n1/2,Refund,30,Debit')
+      reason('Date,Description,Amount,D/C\n1/1,Rent,-100,C')
+    })
+    it('keeps signed amounts when the type is only a kind of payment', () => {
+      expect(clean('Details,Posting Date,Description,Amount,Type,Balance\nDEBIT,1/1/2026,Rent,-100,ACH_DEBIT,900\nCREDIT,1/2/2026,Pay,500,DEPOSIT,1400'))
+        .toEqual({ in: 500, out: 100 })
+      expect(clean('Date,Description,Type,Amount\n1/1,Rent,Sale,-100\n1/2,Thanks,Payment,500')).toEqual({ in: 500, out: 100 })
+    })
+  })
+
+  it('refuses when a row has an amount but no readable date', () => {
+    expect(reason('Date,Description,Amount\n1/1,Rent,-100\nPending,Fuel,-40')).toMatch(/date/i)
+    expect(clean('Date,Description,Amount\n1/1,Rent,-100\nTotal,,-100')).toEqual({ in: 0, out: 100 })
+  })
+})

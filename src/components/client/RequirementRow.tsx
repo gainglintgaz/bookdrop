@@ -88,6 +88,13 @@ export function RequirementRow({
         </div>
       )}
 
+      {latestUpload?.readProblem && (
+        <div role="status" className="mb-3 rounded-md border border-warning/30 bg-warning/5 px-3 py-2 text-sm text-gray-700">
+          Your file was uploaded, but its transactions could not be read. {latestUpload.readProblem}{' '}
+          Please tell your bookkeeper, or upload a different export.
+        </div>
+      )}
+
       {/*
         AI-first pivot D.1 — categorization receipt
         Shown only for uploads where auto-categorization actually ran.

@@ -93,7 +93,9 @@ export function UploadPage() {
         const result = await autoCategorizeUpload(file, docType, {
           clientId: portalData.client.id,
         })
-        if (result) {
+        if (result && 'problem' in result) {
+          enriched = { ...upload, readProblem: result.problem }
+        } else if (result) {
           const auto_categorized_at = new Date().toISOString()
           enriched = {
             ...upload,
@@ -124,6 +126,7 @@ export function UploadPage() {
         }
       } catch (err) {
         console.warn('[UploadPage] Auto-categorization threw — upload still saved:', err)
+        enriched = { ...upload, readProblem: 'The file could not be read automatically.' }
       }
 
       // Update local state with new upload (enriched if categorization ran)

@@ -75,17 +75,16 @@ export interface AutoCategorizationResult {
  * Returns null if:
  * - the doc type is not auto-categorizable (receipt, payroll, etc.)
  * - the file extension is not supported
- * - parsing failed (returns null rather than throwing — the upload itself
- *   should NEVER fail because categorization couldn't run)
  *
- * Logs to console.warn on parse failure with context so the bookkeeper can
- * troubleshoot via the Analysis tab.
+ * Returns `{ problem }` if parsing failed, so the caller can show the reason.
+ * It never throws for that: the upload itself should NEVER fail because
+ * categorization couldn't run.
  */
 export async function autoCategorizeUpload(
   file: File,
   docType: DocType,
   opts?: { clientId?: string },
-): Promise<AutoCategorizationResult | null> {
+): Promise<AutoCategorizationResult | { problem: string } | null> {
   if (!shouldAutoCategorize(docType)) return null
   if (!isParseableFile(file.name)) return null
 
@@ -103,7 +102,11 @@ export async function autoCategorizeUpload(
       '— upload succeeds, categorization will run later when bookkeeper opens Analysis tab.',
       err,
     )
-    return null
+    // PDF reader errors are technical, so only the CSV reasons are passed on as written.
+    const isCsv = file.name.toLowerCase().endsWith('.csv')
+    return {
+      problem: isCsv && err instanceof Error ? err.message : 'The file could not be read automatically.',
+    }
   }
 
   const sourceKind: AutoCategorizedLineDraft['source_kind'] = file.name
