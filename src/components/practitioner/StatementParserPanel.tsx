@@ -3,16 +3,21 @@
 // Supports: bank, credit card, payroll, utility, mortgage, student loan.
 // Runs entirely client-side — no data leaves the browser.
 
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { cn } from '@/lib/utils'
 import {
   parseBankStatementPDF,
   parseCSVStatement,
+  confirmedStatement,
+  CsvNeedsReview,
   exportTransactionsCSV,
   STATEMENT_TYPE_LABELS,
   type StatementSummary,
   type StatementType,
 } from '@/lib/parse-bank-statement'
+import { AmountQuestion } from '@/components/shared/AmountQuestion'
+import { ReadingNotes } from '@/components/shared/ReadingNotes'
+import { readingNotes, switchList, TOTALS_NOTE, type AmountAnswer, type CsvReview } from '@/lib/parse-csv-statement'
 import type { RequirementWithUploads } from '@/types'
 import { isDemoMode } from '@/lib/mode'
 import { supabase } from '@/lib/supabase'
@@ -35,10 +40,15 @@ import {
 // ─── TYPES ────────────────────────────────────────────────────────────────
 
 interface ParsedRequirement {
-  requirementId: string
+  /** The upload it belongs to. One requirement can have several. */
+  uploadId: string
+  /** Read from another file on this computer, not from the stored upload. */
+  local?: boolean
   filename: string
   summary: StatementSummary | null
   error: string | null
+  /** Set when a person must confirm the amounts. There is no summary until then. */
+  review?: CsvReview
   parsing: boolean
 }
 
@@ -48,7 +58,7 @@ interface Props {
   year: number
   month: number
   /** Called when statements are parsed so parent can use for completeness/reconciliation */
-  onStatementsParsed?: (summaries: StatementSummary[]) => void
+  onStatementsParsed?: (summaries: StatementSummary[], stayHere?: boolean) => void
 }
 
 // ─── STATEMENT TYPE ICON MAP ──────────────────────────────────────────────
@@ -70,6 +80,8 @@ function StatementIcon({ type, className }: { type: StatementType; className?: s
 
 export function StatementParserPanel({ requirements, clientName, year, month, onStatementsParsed }: Props) {
   const [results, setResults] = useState<ParsedRequirement[]>([])
+  /** The results as they are now, also for a file that took a while to read. */
+  const latest = useRef(results)
   const [parsingAll, setParsingAll] = useState(false)
   const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set())
 
@@ -84,15 +96,21 @@ export function StatementParserPanel({ requirements, clientName, year, month, on
 
   if (parseable.length === 0) return null
 
+  const show = (next: ParsedRequirement[]) => {
+    latest.current = next
+    setResults(next)
+  }
+  /** The analysis gets every number that this panel shows, so leaving the panel changes nothing. */
+  const passOn = (stayHere: boolean) =>
+    onStatementsParsed?.(latest.current.flatMap(r => r.summary ?? []), stayHere || latest.current.some(r => r.review || r.parsing))
+
   const handleParseAll = async () => {
     if (isDemoMode) {
       // In demo mode, generate synthetic parsed results
       const demoResults = generateDemoParseResults(requirements)
-      setResults(demoResults)
-      setExpandedIds(new Set(demoResults.filter(r => r.summary).map(r => r.requirementId)))
-      if (onStatementsParsed) {
-        onStatementsParsed(demoResults.filter(r => r.summary).map(r => r.summary!))
-      }
+      show(demoResults)
+      setExpandedIds(new Set(demoResults.filter(r => r.summary).map(r => r.uploadId)))
+      passOn(false)
       return
     }
 
@@ -101,14 +119,14 @@ export function StatementParserPanel({ requirements, clientName, year, month, on
 
     for (const { requirement, upload } of parseable) {
       const entry: ParsedRequirement = {
-        requirementId: requirement.id,
+        uploadId: upload.id,
         filename: upload.filename_original,
         summary: null,
         error: null,
         parsing: true,
       }
       newResults.push(entry)
-      setResults([...newResults])
+      show([...newResults])
 
       try {
         const { data: fileData, error: dlError } = await supabase.storage
@@ -118,64 +136,70 @@ export function StatementParserPanel({ requirements, clientName, year, month, on
         if (dlError || !fileData) {
           entry.error = dlError?.message ?? 'Failed to download file'
           entry.parsing = false
-          setResults([...newResults])
+          show([...newResults])
           continue
         }
 
         const file = new File([fileData], upload.filename_original, { type: fileData.type })
         const isCSV = upload.filename_original.toLowerCase().endsWith('.csv')
-        const summary = isCSV ? await parseCSVStatement(file) : await parseBankStatementPDF(file)
+        const card = requirement.doc_type === 'credit_card'
+        const summary = isCSV ? await parseCSVStatement(file, { card }) : await parseBankStatementPDF(file)
         entry.summary = summary
         entry.parsing = false
       } catch (err) {
+        if (err instanceof CsvNeedsReview) entry.review = err.review
         entry.error = err instanceof Error ? err.message : 'Parse failed'
         entry.parsing = false
       }
-      setResults([...newResults])
+      show([...newResults])
     }
 
     setParsingAll(false)
+    passOn(true)
   }
 
-  const handleParseFile = async (file: File, requirementId: string) => {
+  const handleParseFile = async (file: File, uploadId: string, card: boolean) => {
     const entry: ParsedRequirement = {
-      requirementId,
+      uploadId,
+      local: true,
       filename: file.name,
       summary: null,
       error: null,
       parsing: true,
     }
 
-    setResults(prev => {
-      const filtered = prev.filter(r => r.requirementId !== requirementId)
-      return [...filtered, entry]
-    })
+    show([...latest.current.filter(r => r.uploadId !== uploadId), entry])
 
+    const done: ParsedRequirement = { ...entry, parsing: false }
     try {
-      const summary = await parseBankStatementPDF(file)
-      entry.summary = summary
-      entry.parsing = false
+      done.summary = await parseBankStatementPDF(file, { card })
     } catch (err) {
-      entry.error = err instanceof Error ? err.message : 'Failed to parse document'
-      entry.parsing = false
+      if (err instanceof CsvNeedsReview) done.review = err.review
+      done.error = err instanceof Error ? err.message : 'Failed to parse document'
     }
 
-    setResults(prev => {
-      const filtered = prev.filter(r => r.requirementId !== requirementId)
-      return [...filtered, entry]
-    })
+    show([...latest.current.filter(r => r.uploadId !== uploadId), done])
 
     // Expand the result
-    setExpandedIds(prev => new Set([...prev, requirementId]))
+    setExpandedIds(prev => new Set([...prev, uploadId]))
 
-    // Notify parent
-    if (onStatementsParsed) {
-      const allSummaries = results
-        .filter(r => r.summary && r.requirementId !== requirementId)
-        .map(r => r.summary!)
-      if (entry.summary) allSummaries.push(entry.summary)
-      onStatementsParsed(allSummaries)
-    }
+    passOn(false)
+  }
+
+  const handleAnswer = (entry: ParsedRequirement, answer: AmountAnswer | null) => {
+    const { review, ...rest } = entry
+    if (!review) return
+    const next = results.map(r => r !== entry ? r : answer
+      ? { ...rest, summary: confirmedStatement(review, answer, rest.filename), error: null }
+      : { ...rest, error: 'The amounts were not confirmed, so no totals are shown.' })
+    show(next)
+    passOn(false)
+  }
+
+  const handleSwitch = (entry: ParsedRequirement, list: number) => {
+    const next = results.map(r => (r === entry && r.summary ? { ...r, summary: switchList(r.summary, list) } : r))
+    show(next)
+    passOn(true)
   }
 
   const toggleExpand = (id: string) => {
@@ -226,19 +250,19 @@ export function StatementParserPanel({ requirements, clientName, year, month, on
       {/* Per-requirement file upload + parse buttons */}
       <div className="space-y-2">
         {parseable.map(({ requirement, upload }) => {
-          const result = results.find(r => r.requirementId === requirement.id)
-          const isExpanded = expandedIds.has(requirement.id)
+          const result = results.find(r => r.uploadId === upload.id)
+          const isExpanded = expandedIds.has(upload.id)
 
           return (
             <div key={`${requirement.id}-${upload.id}`} className="rounded-lg border border-gray-200 bg-white">
               {/* Header row */}
               <div
                 className="flex cursor-pointer items-center justify-between px-4 py-3"
-                onClick={() => result?.summary && toggleExpand(requirement.id)}
+                onClick={() => result?.summary && toggleExpand(upload.id)}
               >
                 <div className="flex items-center gap-3">
                   {result?.summary ? (
-                    <button onClick={(e) => { e.stopPropagation(); toggleExpand(requirement.id) }}>
+                    <button onClick={(e) => { e.stopPropagation(); toggleExpand(upload.id) }}>
                       {isExpanded
                         ? <ChevronDown className="h-4 w-4 text-gray-400" />
                         : <ChevronRight className="h-4 w-4 text-gray-400" />
@@ -266,9 +290,10 @@ export function StatementParserPanel({ requirements, clientName, year, month, on
                         <span className="ml-2 text-primary">
                           — {STATEMENT_TYPE_LABELS[result.summary.statementType]}
                           {result.summary.transactions.length > 0 && ` · ${result.summary.transactions.length} transactions`}
+                          {result.filename !== upload.filename_original && ` · read from ${result.filename}`}
                         </span>
                       )}
-                      {result?.error && (
+                      {result?.error && !result.review && (
                         <span className="ml-2 text-warning">{result.error}</span>
                       )}
                     </p>
@@ -286,7 +311,7 @@ export function StatementParserPanel({ requirements, clientName, year, month, on
                         className="hidden"
                         onChange={(e) => {
                           const f = e.target.files?.[0]
-                          if (f) handleParseFile(f, requirement.id)
+                          if (f) handleParseFile(f, upload.id, requirement.doc_type === 'credit_card')
                         }}
                       />
                     </label>
@@ -297,6 +322,8 @@ export function StatementParserPanel({ requirements, clientName, year, month, on
                         result.summary!.transactions,
                         clientName,
                         `${year}-${String(month).padStart(2, '0')}`,
+                        result.filename,
+                        readingNotes(result.summary!),
                       )}
                       className="flex items-center gap-1 rounded-md border border-gray-200 px-2 py-1 text-xs text-gray-600 hover:bg-gray-50"
                     >
@@ -306,6 +333,23 @@ export function StatementParserPanel({ requirements, clientName, year, month, on
                   )}
                 </div>
               </div>
+
+              {result?.review && !parsingAll && (
+                <div className="border-t border-gray-100 px-4 py-3">
+                  <AmountQuestion
+                    filename={result.filename}
+                    review={result.review}
+                    clientAnswer={result.local ? undefined : upload.parsed_summary?.amountsConfirmed}
+                    onAnswer={answer => handleAnswer(result, answer)}
+                  />
+                </div>
+              )}
+
+              {result?.summary?.lists && !parsingAll && (
+                <div className="border-t border-gray-100 px-4 py-2">
+                  <ReadingNotes lists={result.summary.lists} onSwitch={list => handleSwitch(result, list)} />
+                </div>
+              )}
 
               {/* Expanded detail */}
               {isExpanded && result?.summary && (
@@ -339,6 +383,7 @@ function ParsedStatementDetail({ summary }: { summary: StatementSummary }) {
         {summary.startDate && <MiniCard label="Period Start" value={summary.startDate} />}
         {summary.endDate && <MiniCard label="Period End" value={summary.endDate} />}
       </div>
+      <p className="text-xs text-gray-600">{TOTALS_NOTE}</p>
 
       {/* Credit card specific */}
       {summary.creditCard && <CreditCardDetail cc={summary.creditCard} />}
@@ -674,7 +719,7 @@ function generateDemoParseResults(requirements: RequirementWithUploads[]): Parse
     }
 
     results.push({
-      requirementId: req.id,
+      uploadId: upload.id,
       filename: upload.filename_original,
       summary,
       error: null,

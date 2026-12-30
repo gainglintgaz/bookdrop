@@ -5,7 +5,7 @@
 
 import type { VercelRequest, VercelResponse } from '@vercel/node'
 import { supabaseAdmin } from '../_lib/supabase.js'
-import { sendEmail } from '../_lib/resend.js'
+import { sendEmail, type SendEmailOptions } from '../_lib/resend.js'
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   // Verify cron secret (Vercel sends this automatically)
@@ -29,6 +29,19 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     }
 
     let sent = 0
+    const errors: string[] = []
+
+    // Counts an email as sent only when the email service accepted it
+    const sendAndCount = async (check: string, bookkeeperId: string, email: SendEmailOptions) => {
+      const result = await sendEmail(email)
+      if (!result.success) {
+        errors.push(`${check} bookkeeper ${bookkeeperId}: ${result.error ?? 'Email sending failed'}`)
+        return false
+      }
+      console.log(`[engagement-emails] ${check} sent to`, email.to)
+      sent++
+      return true
+    }
     const now = new Date()
 
     for (const bk of bookkeepers ?? []) {
@@ -56,7 +69,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
       // CHECK A — Day 3, no clients
       if (daysSince >= 3 && daysSince < 4 && (clientCount ?? 0) === 0) {
-        await sendEmail({
+        await sendAndCount('CHECK_A', bk.id, {
           to: bk.email,
           subject: 'Add your first client to BookDrop (takes 2 minutes)',
           html: `Hi ${bk.full_name},<br><br>
@@ -66,12 +79,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           Let me know if you hit any snags.<br><br>
           — BookDrop`,
         })
-        console.log('[engagement-emails] CHECK_A sent to', bk.email)
-        sent++
 
       // CHECK B — Day 7, zero uploads ever
       } else if (daysSince >= 7 && daysSince < 8 && (uploadCount ?? 0) === 0) {
-        await sendEmail({
+        await sendAndCount('CHECK_B', bk.id, {
           to: bk.email,
           subject: 'Is BookDrop a fit for you?',
           html: `Hi ${bk.full_name},<br><br>
@@ -82,13 +93,11 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           — BookDrop`,
           replyTo: bk.reply_to_email ?? undefined,
         })
-        console.log('[engagement-emails] CHECK_B sent to', bk.email)
-        sent++
 
       // CHECK C — Day 14, has clients but zero uploads
       } else if (daysSince >= 14 && daysSince < 15 &&
                  (clientCount ?? 0) > 0 && (uploadCount ?? 0) === 0) {
-        await sendEmail({
+        await sendAndCount('CHECK_C', bk.id, {
           to: bk.email,
           subject: "Your clients haven't uploaded yet — did the portal link reach them?",
           html: `Hi ${bk.full_name},<br><br>
@@ -98,12 +107,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           They don't need to create an account. They just click, drag files, done.<br><br>
           — BookDrop`,
         })
-        console.log('[engagement-emails] CHECK_C sent to', bk.email)
-        sent++
 
       // CHECK D — Day 30+, zero uploads ever → release beta spot
       } else if (daysSince >= 30 && daysSince < 31 && (uploadCount ?? 0) === 0) {
-        await sendEmail({
+        const told = await sendAndCount('CHECK_D', bk.id, {
           to: bk.email,
           subject: 'Your BookDrop beta spot has been released',
           html: `Hi ${bk.full_name},<br><br>
@@ -112,17 +119,18 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           If you want back in, reply to this email. Happy to set you up again when you're ready.<br><br>
           — BookDrop`,
         })
-        // Downgrade to free plan
-        await supabaseAdmin
-          .from('bookkeepers')
-          .update({ plan: 'free' })
-          .eq('id', bk.id)
-        console.log('[engagement-emails] CHECK_D sent + downgraded', bk.email)
-        sent++
+        // Downgrade to free plan, but never without telling the person
+        if (told) {
+          const { error: planErr } = await supabaseAdmin
+            .from('bookkeepers')
+            .update({ plan: 'free' })
+            .eq('id', bk.id)
+          if (planErr) errors.push(`CHECK_D bookkeeper ${bk.id}: plan not changed: ${planErr.message}`)
+        }
 
       // CHECK E — Day 45, active user (has uploads)
       } else if (daysSince >= 45 && daysSince < 46 && (uploadCount ?? 0) > 0) {
-        await sendEmail({
+        await sendAndCount('CHECK_E', bk.id, {
           to: bk.email,
           subject: 'Your BookDrop beta ends in 15 days',
           html: `Hi ${bk.full_name},<br><br>
@@ -132,12 +140,16 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           you'll get a founding member discount.<br><br>
           — BookDrop`,
         })
-        console.log('[engagement-emails] CHECK_E sent to', bk.email)
-        sent++
       }
     }
 
-    return res.status(200).json({ ok: true, sent })
+    if (errors.length > 0) console.error('[engagement-emails] Problems:', errors)
+    return res.status(200).json({
+      ok: errors.length === 0,
+      sent,
+      failed: errors.length,
+      errors: errors.length > 0 ? errors : undefined,
+    })
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Unknown error'
     console.error('[engagement-emails] Error:', message)

@@ -143,6 +143,20 @@ If this row didn't appear, the cloud-mode write failed. Check:
 - [ ] One new row with `client_id`, `bookkeeper_id`, `period_year`, `period_month`, `triggered_by = 'manual'`
 - [ ] `resend_email_id` may be null (Resend not configured yet — that's fine for this smoke test)
 
+### Scheduled reminders and checklist removals
+
+Migration 012 provides both safeguards. If the new application is used before the
+migration, checklist saves that remove an item stop before writing any edits and
+the scheduled job skips sending when it cannot acquire a claim. The existing app
+and cron retain their old behavior until the changes reach their environment.
+
+Keep the scheduled claim separate from reminder history. A claim can outlive
+Resend's 24-hour deduplication window, and it cannot prove the email was accepted.
+For a cron error reporting a retained claim, the Bookdrop operator should check
+the marker and the provider's message record before any manual resend or claim
+release. Never clear a claim based only on an absent `reminder_log` row. The
+migration cannot identify an earlier send whose audit insert was already lost.
+
 ---
 
 ## Step 7 — Engagement letter signing (DEMO MODE TEST) (~3 min)

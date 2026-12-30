@@ -15,12 +15,22 @@ export interface SendEmailOptions {
   subject: string
   html: string
   replyTo?: string
+  /** Resend deduplicates keys (up to 256 characters) for 24 hours. */
+  idempotencyKey?: string
 }
 
-export async function sendEmail(options: SendEmailOptions): Promise<{ success: boolean; emailId?: string; error?: string }> {
+type SendEmailResult =
+  | { success: true; emailId: string; error?: never }
+  | { success: false; emailId?: never; error: string; definitivelyRejected: boolean }
+
+// These responses explicitly refuse the request. A conflict, timeout, or
+// server failure can leave an earlier acceptance unconfirmed.
+const rejectionStatuses = new Set([400, 401, 403, 422, 429])
+
+export async function sendEmail(options: SendEmailOptions): Promise<SendEmailResult> {
   if (!resend) {
-    console.warn('[Email] Resend not configured — skipping send to', options.to)
-    return { success: false, error: 'Resend API key not configured' }
+    console.warn('[Email] Resend not configured')
+    return { success: false, error: 'Resend API key not configured', definitivelyRejected: true }
   }
 
   try {
@@ -30,17 +40,24 @@ export async function sendEmail(options: SendEmailOptions): Promise<{ success: b
       subject: options.subject,
       html: options.html,
       replyTo: options.replyTo,
-    })
+    }, options.idempotencyKey ? { idempotencyKey: options.idempotencyKey } : undefined)
 
     if (error) {
-      console.error('[Email] Resend error:', error)
-      return { success: false, error: error.message }
+      console.error('[Email] Resend error:', error.name, error.statusCode)
+      return {
+        success: false,
+        error: error.message,
+        definitivelyRejected: error.statusCode !== null && rejectionStatuses.has(error.statusCode),
+      }
     }
 
-    return { success: true, emailId: data?.id }
+    if (!data?.id) {
+      return { success: false, error: 'Resend response had no email ID', definitivelyRejected: false }
+    }
+    return { success: true, emailId: data.id }
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Unknown email error'
-    console.error('[Email] Exception:', message)
-    return { success: false, error: message }
+    console.error('[Email] Resend request threw')
+    return { success: false, error: message, definitivelyRejected: false }
   }
 }

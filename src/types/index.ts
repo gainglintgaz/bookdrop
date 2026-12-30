@@ -86,6 +86,8 @@ export interface DocumentUpload {
   auto_categorization_confidence?: 'high' | 'medium' | 'low' | null
   client_confirmed_at?: string | null
   parsed_summary?: ParsedStatementSummary | null
+  /** Why the file could not be read. Set in the page after an upload, never stored. */
+  readProblem?: string
   categorization_summary?: UploadCategorizationSummary | null
 }
 
@@ -98,6 +100,8 @@ export interface ParsedStatementSummary {
   totalCredits: number
   totalDebits: number
   transactionCount: number
+  /** The file had only plus and minus, and the person who uploaded it said which way round they are. */
+  amountsConfirmed?: 'as_written' | 'reversed'
 }
 
 /** Lightweight summary of categorization across one upload. */
