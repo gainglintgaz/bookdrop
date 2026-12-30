@@ -1,5 +1,4 @@
 // requirement-removal.ts — which checklist items an edit removes, and whether that is safe.
-// Deleting an item also deletes the records of every file uploaded for it, for all months.
 
 import { supabase } from '@/lib/supabase'
 import type { DocType, DocumentRequirement } from '@/types'
@@ -12,7 +11,7 @@ export class RequirementHasUploadsError extends Error {
     const names = requirements.map(r => `"${r.label}"`).join(', ')
     super(
       `${names} already has uploaded files, so it was put back on the list. ` +
-        'Removing it would erase the upload history for every month. ' +
+        'Checklist items with upload history cannot be removed. ' +
         'To stop reminders for it, untick Required. Nothing was saved yet.',
     )
     this.requirements = requirements
@@ -72,13 +71,19 @@ export async function saveClientEdits(
   details: Record<string, string | boolean | null>,
   requirements: EditedRequirement[],
 ): Promise<void> {
-  // Removed items go first, right after the check that they have no uploads. A file that
-  // arrives between those two requests is still erased: only the database can close that.
+  // The initial check names items with uploads. The database also checks at delete time.
   const keptIds = new Set(requirements.flatMap(r => (r.id ? [r.id] : [])))
   const toDelete = (await findRemovableRequirements(clientId, keptIds)).map(r => r.id)
 
   if (toDelete.length > 0) {
-    const { error } = await supabase.from('document_requirements').delete().in('id', toDelete)
+    const { error } = await supabase.rpc('remove_unused_document_requirements', {
+      p_client_id: clientId,
+      p_requirement_ids: toDelete,
+    })
+    if (error?.code === '23503') {
+      // A concurrent upload won the race. Reload the affected items for the form.
+      await findRemovableRequirements(clientId, keptIds)
+    }
     if (error) throw new Error(error.message)
   }
 

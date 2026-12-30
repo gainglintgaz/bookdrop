@@ -2,14 +2,31 @@ import { beforeEach, expect, it, vi } from 'vitest'
 
 type Row = Record<string, unknown>
 type Table = 'clients' | 'document_requirements' | 'document_uploads'
-const { db, uploadLookupError, steps } = vi.hoisted(() => ({
+const { db, uploadLookupError, missingRpc, steps } = vi.hoisted(() => ({
   db: { clients: [] as Row[], document_requirements: [] as Row[], document_uploads: [] as Row[] },
   uploadLookupError: { message: '' },
+  missingRpc: { on: false },
   /** Every request in order, with something that may happen just before one is handled. */
   steps: { log: [] as string[], before: {} as Record<string, () => void> },
 }))
 vi.mock('@/lib/supabase', () => ({
   supabase: {
+    rpc: async (name: string, args: { p_client_id: string; p_requirement_ids: string[] }) => {
+      if (name !== 'remove_unused_document_requirements') throw new Error(`Unexpected RPC: ${name}`)
+      steps.log.push('rpc remove_unused_document_requirements')
+      if (missingRpc.on) return { error: { code: 'PGRST202', message: 'Checklist removal is unavailable' } }
+
+      steps.before['delete document_requirements']?.()
+      const removed = db.document_requirements.filter(r =>
+        r.client_id === args.p_client_id && args.p_requirement_ids.includes(String(r.id)),
+      )
+      // The foreign key rejects the whole deletion if any row has uploads.
+      if (db.document_uploads.some(u => removed.some(r => r.id === u.requirement_id))) {
+        return { error: { code: '23503', message: 'Foreign key violation' } }
+      }
+      db.document_requirements = db.document_requirements.filter(r => !removed.includes(r))
+      return { error: null }
+    },
     from: (table: Table) => {
       const run = (action: string, match: (r: Row) => boolean, change?: (rows: Row[]) => void) => {
         steps.log.push(`${action} ${table}`)
@@ -43,6 +60,7 @@ import { findRemovableRequirements, saveClientEdits } from '../src/lib/requireme
 
 beforeEach(() => {
   uploadLookupError.message = ''
+  missingRpc.on = false
   steps.log = []
   steps.before = {}
   db.clients = [{ id: 'c', business_name: 'Acme' }]
@@ -87,11 +105,38 @@ it('never erases an upload that arrives while the client details are being saved
   expect(db.document_uploads.map(u => u.id)).toEqual(['u', ...accepted])
 })
 
-it('deletes right after counting, with nothing in between', async () => {
+it('keeps a file accepted immediately before checklist deletion', async () => {
+  steps.before['delete document_requirements'] = () => {
+    db.document_uploads.push({ id: 'late', requirement_id: 'bank' })
+  }
+
+  let error: unknown
+  try {
+    await saveClientEdits('c', { business_name: 'Acme 2' }, [item('payroll', 'Payroll report')])
+  } catch (caught) {
+    error = caught
+  }
+
+  expect(db.document_uploads.map(u => u.id)).toEqual(['u', 'late'])
+  expect(db.document_requirements.map(r => r.id)).toContain('bank')
+  expect(db.clients[0].business_name).toBe('Acme')
+  expect(error).toMatchObject({ requirements: [{ id: 'bank' }] })
+})
+
+it('uses the migration-backed deletion before editing client details', async () => {
   await saveClientEdits('c', { business_name: 'Acme 2' }, [item('payroll', 'Payroll report')])
   expect(steps.log.slice(0, 3)).toEqual([
-    'select document_requirements', 'select document_uploads', 'delete document_requirements',
+    'select document_requirements', 'select document_uploads', 'rpc remove_unused_document_requirements',
   ])
+})
+
+it('stops before making edits when the protected deletion endpoint is missing', async () => {
+  missingRpc.on = true
+  await expect(saveClientEdits('c', { business_name: 'Acme 2' }, [item('payroll', 'Payroll report')]))
+    .rejects.toThrow('Checklist removal is unavailable')
+  expect(db.document_requirements.map(r => r.id)).toContain('bank')
+  expect(db.clients[0].business_name).toBe('Acme')
+  expect(steps.log).not.toContain('delete document_requirements')
 })
 
 it('saves nothing at all when an item with uploads would be removed', async () => {

@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 type Row = Record<string, unknown>
 const { tables, failInsert, sendEmail } = vi.hoisted(() => ({
   tables: {} as Record<string, Record<string, unknown>[]>,
-  failInsert: { on: false },
+  failInsert: { table: '' },
   sendEmail: vi.fn(),
 }))
 
@@ -14,21 +14,27 @@ vi.mock('../api/_lib/supabase.js', () => ({
     from(table: string) {
       const filters: Array<(r: Row) => boolean> = []
       let patch: Row | null = null
+      let deleting = false
       const rows = () => (tables[table] ?? []).filter(r => filters.every(f => f(r)))
       const settle = () => {
         if (patch) rows().forEach(r => Object.assign(r, patch))
+        if (deleting) tables[table] = tables[table].filter(r => !filters.every(f => f(r)))
         return { data: rows(), count: rows().length, error: null }
       }
       const query = {
         select: () => query,
         update: (p: Row) => { patch = p; return query },
+        delete: () => { deleting = true; return query },
         eq: (k: string, v: unknown) => { filters.push(r => r[k] === v); return query },
         gte: (k: string, v: number) => { filters.push(r => (r[k] as number) >= v); return query },
         lte: (k: string, v: number) => { filters.push(r => (r[k] as number) <= v); return query },
         limit: () => query,
         maybeSingle: async () => ({ data: rows()[0] ?? null, error: null }),
         insert: async (row: Row) => {
-          if (failInsert.on) return { error: { message: 'insert refused' } }
+          if (failInsert.table === table) return { error: { code: 'PGRST205', message: 'insert refused' } }
+          if (table === 'auto_reminder_claims' && tables[table].some(r => r.idempotency_key === row.idempotency_key)) {
+            return { error: { code: '23505', message: 'duplicate claim' } }
+          }
           ;(tables[table] ??= []).push(row)
           return { error: null }
         },
@@ -44,7 +50,7 @@ import autoReminders from '../api/cron/auto-reminders'
 import engagementEmails from '../api/cron/engagement-emails'
 
 const accepted = { success: true, emailId: 'e1' }
-const refused = { success: false, error: 'Too many requests' }
+const refused = { success: false, error: 'Too many requests', definitivelyRejected: true }
 
 async function run(handler: typeof autoReminders) {
   const res = { status: vi.fn().mockReturnThis(), json: vi.fn() }
@@ -62,11 +68,12 @@ beforeEach(() => {
   vi.spyOn(console, 'error').mockImplementation(() => undefined)
   vi.spyOn(console, 'log').mockImplementation(() => undefined)
   sendEmail.mockReset().mockResolvedValue(accepted)
-  failInsert.on = false
+  failInsert.table = ''
   for (const key of Object.keys(tables)) delete tables[key]
   Object.assign(tables, {
     reminder_schedules: [{ client_id: 'c', reminder_number: 1, day_of_month: 10, is_active: true }],
     reminder_log: [],
+    auto_reminder_claims: [],
     clients: [{
       id: 'c', is_active: true, bookkeeper_id: 'b', business_name: 'Acme', contact_email: 'acme@example.com',
       portal_token: 't', created_at: '2026-01-01T00:00:00Z',
@@ -88,7 +95,8 @@ it('does not record a refused reminder and reports it', async () => {
   const result = await run(autoReminders)
   expect(tables.reminder_log).toHaveLength(0)
   expect(result).toMatchObject({ success: false, sent: 0, failed: 1 })
-  expect(result.errors[0]).toContain('Too many requests')
+  expect(result.errors[0]).toContain('provider rejected the reminder')
+  expect(tables.auto_reminder_claims).toHaveLength(0)
 })
 
 it('sends a refused reminder on the next daily run, once', async () => {
@@ -123,10 +131,33 @@ it('does not chase a client who was added after the reminder day', async () => {
 })
 
 it('says so when a sent reminder could not be recorded', async () => {
-  failInsert.on = true
+  failInsert.table = 'reminder_log'
   const result = await run(autoReminders)
   expect(result).toMatchObject({ success: false, sent: 1 })
   expect(result.errors[0]).toMatch(/sent but not recorded/)
+})
+
+it('does not resend an accepted reminder after an audit failure and the provider window expires', async () => {
+  const acceptedAt = new Map<string, number>()
+  let deliveries = 0
+  sendEmail.mockImplementation(async ({ idempotencyKey }: { idempotencyKey: string }) => {
+    const previous = acceptedAt.get(idempotencyKey)
+    if (previous === undefined || Date.now() - previous >= 24 * 60 * 60 * 1000) {
+      acceptedAt.set(idempotencyKey, Date.now())
+      deliveries++
+    }
+    return accepted
+  })
+
+  failInsert.table = 'reminder_log'
+  expect(await run(autoReminders)).toMatchObject({ success: false, sent: 1 })
+  expect(tables.reminder_log).toHaveLength(0)
+
+  failInsert.table = ''
+  vi.setSystemTime(new Date('2026-11-11T14:01:00Z'))
+  const retry = await run(autoReminders)
+  expect(deliveries).toBe(1)
+  expect(retry.sent).toBe(0)
 })
 
 it('does not count a refused engagement email, or downgrade a person who was not told', async () => {
@@ -148,17 +179,32 @@ it('retries a client who was added on the reminder day itself', async () => {
   expect(await run(autoReminders)).toMatchObject({ success: true, sent: 1 })
 })
 
-it('two runs at the same time deliver one email', async () => {
-  // Like the email service: a request with a key it has already accepted is not sent again.
-  const delivered = new Map<string, unknown>()
-  sendEmail.mockImplementation(async (email: { idempotencyKey?: string }) => {
-    delivered.set(email.idempotencyKey ?? `no key ${delivered.size}`, email)
-    return accepted
-  })
-  await Promise.all([run(autoReminders), run(autoReminders)])
-  expect(sendEmail).toHaveBeenCalledTimes(2)
-  expect(sendEmail.mock.calls[0]).toEqual(sendEmail.mock.calls[1])
-  expect(delivered.size).toBe(1)
+it('lets only one concurrent run call the email provider', async () => {
+  const runs = await Promise.all([run(autoReminders), run(autoReminders)])
+  expect(runs.map(result => result.sent).sort()).toEqual([0, 1])
+  expect(sendEmail).toHaveBeenCalledTimes(1)
+  expect(tables.auto_reminder_claims).toHaveLength(1)
+  expect(tables.reminder_log).toHaveLength(1)
+})
+
+it('keeps the claim when the send outcome is unknown', async () => {
+  sendEmail.mockResolvedValueOnce({ success: false, error: 'connection reset', definitivelyRejected: false })
+  const result = await run(autoReminders)
+  expect(result).toMatchObject({ success: false, sent: 0, failed: 1 })
+  expect(result.errors[0]).toContain('delivery outcome unknown; claim retained')
+  expect(tables.reminder_log).toHaveLength(0)
+
+  vi.setSystemTime(new Date('2026-11-11T14:01:00Z'))
+  expect(await run(autoReminders)).toMatchObject({ sent: 0, skipped: 1 })
+  expect(sendEmail).toHaveBeenCalledTimes(1)
+})
+
+it('does not send when it cannot claim the reminder', async () => {
+  failInsert.table = 'auto_reminder_claims'
+  const result = await run(autoReminders)
+  expect(result).toMatchObject({ success: false, sent: 0, failed: 1 })
+  expect(result.errors[0]).toContain('could not claim reminder (PGRST205)')
+  expect(sendEmail).not.toHaveBeenCalled()
 })
 
 it('uses another key for another client, month and reminder number', async () => {

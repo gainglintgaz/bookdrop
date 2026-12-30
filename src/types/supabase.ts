@@ -231,6 +231,12 @@ export type Database = {
         Update: Partial<Database['public']['Tables']['engagement_letters']['Insert']>
         Relationships: []
       }
+      auto_reminder_claims: {
+        Row: { idempotency_key: string; client_id: string; claimed_at: string }
+        Insert: { idempotency_key: string; client_id: string; claimed_at?: string }
+        Update: Partial<Database['public']['Tables']['auto_reminder_claims']['Insert']>
+        Relationships: []
+      }
       reminder_log: {
         Row: {
           bookkeeper_id: string
@@ -382,6 +388,10 @@ export type Database = {
         Returns: { total_required: number; total_signed: number }[]
       }
       refresh_vendor_correction_stats: { Args: never; Returns: undefined }
+      remove_unused_document_requirements: {
+        Args: { p_client_id: string; p_requirement_ids: string[] }
+        Returns: undefined
+      }
     }
     Enums: { [_ in never]: never }
     CompositeTypes: { [_ in never]: never }

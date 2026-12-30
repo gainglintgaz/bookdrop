@@ -129,8 +129,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
         const portalUrl = `${baseUrl}/upload/${client.portal_token}`
 
-        // Send email
-        const emailResult = await sendEmail({
+        const idempotencyKey = `auto-reminder/${client.id}/${currentYear}-${String(currentMonth).padStart(2, '0')}/${schedule.reminder_number}`
+        const email = {
           to: client.contact_email,
           subject: `${(bookkeeper.practice_name as string) || (bookkeeper.full_name as string)} — Document reminder for ${periodLabel}`,
           html: reminderEmailHtml({
@@ -145,15 +145,29 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
             tone: (bookkeeper.reminder_tone as 'friendly' | 'professional' | 'firm') ?? 'professional',
           }),
           replyTo: bookkeeper.reply_to_email as string,
-          // Two runs at the same time ask for the same email, so only one is sent
-          idempotencyKey: `auto-reminder/${client.id}/${currentYear}-${String(currentMonth).padStart(2, '0')}/${schedule.reminder_number}`,
-        })
+          idempotencyKey,
+        }
 
-        // Record it only once the email service has accepted it, so a refused one is retried
-        if (!emailResult.success) {
-          failCount++
-          errors.push(`Client ${schedule.client_id}: ${emailResult.error ?? 'Email sending failed'}`)
+        // The unique database claim outlives Resend's 24-hour idempotency window.
+        const { error: claimError } = await supabaseAdmin.from('auto_reminder_claims').insert({
+          idempotency_key: idempotencyKey,
+          client_id: client.id,
+        })
+        if (claimError?.code === '23505') {
+          skipCount++
           continue
+        }
+        if (claimError) throw new Error(`could not claim reminder (${claimError.code})`)
+
+        const emailResult = await sendEmail(email)
+        if (!emailResult.success) {
+          if (!emailResult.definitivelyRejected) {
+            throw new Error('reminder delivery outcome unknown; claim retained')
+          }
+          const { error: releaseError } = await supabaseAdmin
+            .from('auto_reminder_claims').delete().eq('idempotency_key', idempotencyKey)
+          if (releaseError) throw new Error(`reminder rejected; could not release claim (${releaseError.code})`)
+          throw new Error('provider rejected the reminder; eligible for retry')
         }
         sentCount++
 
@@ -168,11 +182,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         })
 
         if (insertErr) {
-          errors.push(`Client ${schedule.client_id}: sent but not recorded, may be sent again: ${insertErr.message}`)
+          errors.push(`Client ${schedule.client_id}, reminder ${schedule.reminder_number}: sent but not recorded; claim retained (${insertErr.code})`)
         }
       } catch (innerErr) {
+        failCount++
         const msg = innerErr instanceof Error ? innerErr.message : 'Unknown error'
-        errors.push(`Client ${schedule.client_id}: ${msg}`)
+        errors.push(`Client ${schedule.client_id}, reminder ${schedule.reminder_number}: ${msg}`)
       }
     }
 
