@@ -1,5 +1,5 @@
+import { relativeTime } from '../../lib/display-format'
 import { useState, useEffect, useRef, useCallback } from 'react'
-import { useInitialLoad } from '@/hooks/useInitialLoad'
 import { useNavigate } from 'react-router-dom'
 import {
   Bell,
@@ -44,27 +44,6 @@ const ICON_MAP: Record<NotificationType, IconConfig> = {
   payment_received: { icon: DollarSign, colorClass: 'text-green-600', dotClass: 'bg-green-500' },
   anomaly_detected: { icon: AlertOctagon, colorClass: 'text-red-600', dotClass: 'bg-red-500' },
   milestone: { icon: Trophy, colorClass: 'text-purple-600', dotClass: 'bg-purple-500' },
-}
-
-// ─── RELATIVE TIME ──────────────────────────────────────────────────────────
-
-function relativeTime(iso: string): string {
-  const now = Date.now()
-  const then = new Date(iso).getTime()
-  const diffMs = now - then
-  const diffMin = Math.floor(diffMs / 60_000)
-
-  if (diffMin < 1) return 'Just now'
-  if (diffMin < 60) return `${diffMin}m ago`
-
-  const diffHrs = Math.floor(diffMin / 60)
-  if (diffHrs < 24) return `${diffHrs}h ago`
-
-  const diffDays = Math.floor(diffHrs / 24)
-  if (diffDays === 1) return 'Yesterday'
-  if (diffDays < 7) return `${diffDays}d ago`
-
-  return new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
 }
 
 // ─── GROUP BY DATE ──────────────────────────────────────────────────────────
@@ -122,17 +101,16 @@ export function NotificationCenter({ className }: NotificationCenterProps) {
   const panelRef = useRef<HTMLDivElement>(null)
   const navigate = useNavigate()
 
-  const refresh = useCallback(async () => {
-    const [items, count] = await Promise.all([
-      fetchNotifications(),
-      getUnreadNotificationCount(),
-    ])
-    setNotifications(items)
-    setUnreadCount(count)
-  }, [])
-
-  // Fetch on mount
-  useInitialLoad(refresh)
+  const [refreshKey, setRefreshKey] = useState(0)
+  useEffect(() => {
+    let active = true
+    void Promise.all([fetchNotifications(), getUnreadNotificationCount()]).then(([items, count]) => {
+      if (!active) return
+      setNotifications(items)
+      setUnreadCount(count)
+    })
+    return () => { active = false }
+  }, [refreshKey])
 
   // Close on outside click
   useEffect(() => {
@@ -178,8 +156,8 @@ export function NotificationCenter({ className }: NotificationCenterProps) {
       {/* Bell button */}
       <button
         onClick={() => {
-          if (!open) void refresh()
-          setOpen(prev => !prev)
+          if (!open) setRefreshKey(key => key + 1)
+          setOpen(!open)
         }}
         className="relative rounded-lg p-2 text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-700"
         aria-label="Notifications"

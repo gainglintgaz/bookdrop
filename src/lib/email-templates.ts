@@ -2,6 +2,8 @@
 // Smart email template system for generating professional, contextual emails.
 // Generates responsive HTML that renders correctly in Outlook, Gmail, and Apple Mail.
 
+import { formatWholeDollars as formatCurrency } from './display-format'
+
 // ─── TYPES ───────────────────────────────────────────────────────────────────
 
 export interface EmailTemplate {
@@ -150,15 +152,6 @@ function escapeHtml(str: string): string {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#039;')
-}
-
-function formatCurrency(amount: number): string {
-  return new Intl.NumberFormat('en-US', {
-    style: 'currency',
-    currency: 'USD',
-    minimumFractionDigits: 0,
-    maximumFractionDigits: 0,
-  }).format(amount)
 }
 
 export function stripHtmlToPlainText(html: string): string {

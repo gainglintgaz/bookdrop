@@ -1,6 +1,7 @@
 // run-playbook.ts — Phase 4 playbook runner + WorkflowResult bridge.
 // Composes allowlisted steps only. Records audit run after execution.
 
+import { scoreToGrade } from './grade'
 import type { WorkflowResult } from '../workflow-engine'
 import { evaluatePackageDraft } from '../package-draft'
 import {
@@ -19,22 +20,6 @@ import {
 export type PlaybookExecuteOutcome =
   | { ok: true; result: WorkflowResult; run: WorkflowRun }
   | { ok: false; error: string; result?: WorkflowResult; run?: WorkflowRun }
-
-function scoreToGrade(score: number): string {
-  if (score >= 97) return 'A+'
-  if (score >= 93) return 'A'
-  if (score >= 90) return 'A-'
-  if (score >= 87) return 'B+'
-  if (score >= 83) return 'B'
-  if (score >= 80) return 'B-'
-  if (score >= 77) return 'C+'
-  if (score >= 73) return 'C'
-  if (score >= 70) return 'C-'
-  if (score >= 67) return 'D+'
-  if (score >= 63) return 'D'
-  if (score >= 60) return 'D-'
-  return 'F'
-}
 
 /**
  * Run a playbook's ordered allowlisted steps against real period data.
