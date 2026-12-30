@@ -3,7 +3,8 @@
 // Supports: bank, credit card, payroll, utility, mortgage, student loan.
 // Runs entirely client-side — no data leaves the browser.
 
-import { useState } from 'react'
+import { useEffect, useEffectEvent, useState } from 'react'
+import { completedSummaries, finishStatement, type ParsedRequirement } from '@/lib/statement-results'
 import { cn } from '@/lib/utils'
 import {
   parseBankStatementPDF,
@@ -33,14 +34,6 @@ import {
 } from 'lucide-react'
 
 // ─── TYPES ────────────────────────────────────────────────────────────────
-
-interface ParsedRequirement {
-  requirementId: string
-  filename: string
-  summary: StatementSummary | null
-  error: string | null
-  parsing: boolean
-}
 
 interface Props {
   requirements: RequirementWithUploads[]
@@ -73,6 +66,13 @@ export function StatementParserPanel({ requirements, clientName, year, month, on
   const [parsingAll, setParsingAll] = useState(false)
   const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set())
 
+  const notify = useEffectEvent((summaries: StatementSummary[]) => onStatementsParsed?.(summaries))
+  useEffect(() => {
+    if (parsingAll) return
+    const summaries = completedSummaries(results)
+    if (summaries) notify(summaries)
+  }, [results, parsingAll])
+
   // Only show for requirements that have uploaded PDFs/CSVs
   const parseable = requirements
     .filter(r => r.uploads.length > 0)
@@ -90,9 +90,6 @@ export function StatementParserPanel({ requirements, clientName, year, month, on
       const demoResults = generateDemoParseResults(requirements)
       setResults(demoResults)
       setExpandedIds(new Set(demoResults.filter(r => r.summary).map(r => r.requirementId)))
-      if (onStatementsParsed) {
-        onStatementsParsed(demoResults.filter(r => r.summary).map(r => r.summary!))
-      }
       return
     }
 
@@ -151,31 +148,18 @@ export function StatementParserPanel({ requirements, clientName, year, month, on
       return [...filtered, entry]
     })
 
+    // The pending entry is already in React state. Publish a fresh result.
+    let parsed: ParsedRequirement
     try {
       const summary = await parseBankStatementPDF(file)
-      entry.summary = summary
-      entry.parsing = false
+      parsed = { ...entry, summary, parsing: false }
     } catch (err) {
-      entry.error = err instanceof Error ? err.message : 'Failed to parse document'
-      entry.parsing = false
+      const error = err instanceof Error ? err.message : 'Failed to parse document'
+      parsed = { ...entry, error, parsing: false }
     }
 
-    setResults(prev => {
-      const filtered = prev.filter(r => r.requirementId !== requirementId)
-      return [...filtered, entry]
-    })
-
-    // Expand the result
+    setResults(prev => finishStatement(prev, entry, parsed))
     setExpandedIds(prev => new Set([...prev, requirementId]))
-
-    // Notify parent
-    if (onStatementsParsed) {
-      const allSummaries = results
-        .filter(r => r.summary && r.requirementId !== requirementId)
-        .map(r => r.summary!)
-      if (entry.summary) allSummaries.push(entry.summary)
-      onStatementsParsed(allSummaries)
-    }
   }
 
   const toggleExpand = (id: string) => {
@@ -204,7 +188,7 @@ export function StatementParserPanel({ requirements, clientName, year, month, on
           )}
           <button
             onClick={handleParseAll}
-            disabled={parsingAll}
+            disabled={parsingAll || results.some(item => item.parsing)}
             className="flex items-center gap-1.5 rounded-md border border-primary/30 bg-primary/5 px-3 py-1.5 text-xs font-medium text-primary hover:bg-primary/10 disabled:opacity-50"
           >
             {parsingAll ? (
@@ -282,6 +266,7 @@ export function StatementParserPanel({ requirements, clientName, year, month, on
                       Parse File
                       <input
                         type="file"
+                        disabled={parsingAll}
                         accept=".pdf,.csv,.qbo"
                         className="hidden"
                         onChange={(e) => {

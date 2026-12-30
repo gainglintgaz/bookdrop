@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { useClients } from '@/hooks/useClients'
 import { usePlanGating } from '@/hooks/usePlanGating'
@@ -54,11 +54,7 @@ export function DashboardPage() {
   const { clients, loading, error, period, setPeriod, refresh } = useClients()
   const { canAddClient, isAtLimit, upgradeMessage } = usePlanGating(clients.length)
   const bookkeeper = useAuthStore(state => state.bookkeeper)
-  const [workFilter, setWorkFilter] = useState<DashboardFilterId>('all')
-
-  useEffect(() => {
-    setWorkFilter(loadSavedDashboardFilter())
-  }, [])
+  const [workFilter, setWorkFilter] = useState<DashboardFilterId>(loadSavedDashboardFilter)
 
   function onWorkFilter(id: DashboardFilterId) {
     setWorkFilter(id)

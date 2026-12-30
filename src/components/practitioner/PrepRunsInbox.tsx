@@ -26,7 +26,14 @@ function StatusIcon({ status }: { status: PrepRunInboxItem['status'] }) {
   return <Clock className="h-4 w-4 text-gray-400" />
 }
 
-export function PrepRunsInbox({ bookkeeperId, clientId, period }: Props) {
+export function PrepRunsInbox(props: Props) {
+  const { bookkeeperId, clientId, period } = props
+  const key = JSON.stringify([bookkeeperId, clientId, period.year, period.month])
+  return <PeriodRuns key={key} {...props} />
+}
+
+function PeriodRuns({ bookkeeperId, clientId, period }: Props) {
+  const { year, month } = period
   const [items, setItems] = useState<PrepRunInboxItem[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -34,12 +41,10 @@ export function PrepRunsInbox({ bookkeeperId, clientId, period }: Props) {
 
   useEffect(() => {
     let cancelled = false
-    setLoading(true)
-    setError(null)
     listRecentRuns({ bookkeeperId, clientId, limit: 25 })
       .then((runs: WorkflowRun[]) => {
         if (cancelled) return
-        setItems(buildPrepRunsInbox(runs, period))
+        setItems(buildPrepRunsInbox(runs, { year, month }))
       })
       .catch((err: unknown) => {
         if (cancelled) return
@@ -53,7 +58,7 @@ export function PrepRunsInbox({ bookkeeperId, clientId, period }: Props) {
     return () => {
       cancelled = true
     }
-  }, [bookkeeperId, clientId, period.year, period.month])
+  }, [bookkeeperId, clientId, year, month])
 
   if (loading) {
     return (

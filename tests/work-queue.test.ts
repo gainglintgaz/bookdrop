@@ -3,7 +3,6 @@ import {
   filterClientsByWorkQueue,
   countByFilter,
   docsTabHasWork,
-  type DashboardFilterId,
 } from '../src/lib/work-queue'
 import type { ClientWithStatus, RequirementWithUploads } from '../src/types'
 

@@ -1,4 +1,5 @@
 import { useEffect, useState, useCallback, lazy, Suspense } from 'react'
+import { useInitialLoad } from '@/hooks/useInitialLoad'
 import { useParams, Link, useSearchParams } from 'react-router-dom'
 import { supabase } from '@/lib/supabase'
 import { isDemoMode } from '@/lib/mode'
@@ -208,9 +209,7 @@ export function ClientDetailPage() {
     }
   }, [clientId, period.year, period.month])
 
-  useEffect(() => {
-    fetchData()
-  }, [fetchData])
+  useInitialLoad(fetchData)
 
   const copyPortalLink = () => {
     if (!client) return
@@ -813,12 +812,10 @@ function DocumentsTab({
 }) {
   const [workTab, setWorkTab] = useState<DocsWorkTab>(forcedWorkTab ?? 'docs')
 
-  useEffect(() => {
+  const [previousWorkTab, setPreviousWorkTab] = useState(forcedWorkTab)
+  if (previousWorkTab !== forcedWorkTab) {
+    setPreviousWorkTab(forcedWorkTab)
     if (forcedWorkTab) setWorkTab(forcedWorkTab)
-  }, [forcedWorkTab])
-
-  if (requirements.length === 0) {
-    return <p className="py-8 text-center text-sm text-gray-400">No document requirements configured.</p>
   }
 
   // Default-path exceptions (AI-first D.1) — surface without Analysis tab.
@@ -844,6 +841,10 @@ function DocumentsTab({
     // Confirm open count: treat any low-confidence summary lines as needing confirm progress signal
     onConfirmCount?.(lowConfidenceTotal > 0 ? lowConfidenceTotal : 0)
   }, [lowConfidenceTotal, onConfirmCount])
+
+  if (requirements.length === 0) {
+    return <p className="py-8 text-center text-sm text-gray-400">No document requirements configured.</p>
+  }
 
   const allPeriodUploads = requirements.flatMap(r => r.uploads)
 
@@ -1165,9 +1166,6 @@ function AnalysisTab({
   focusSection?: AnalysisSection
 }) {
   const [section, setSection] = useState<AnalysisSection>(focusSection ?? 'parse')
-  useEffect(() => {
-    if (focusSection) setSection(focusSection)
-  }, [focusSection])
   const [workflowError, setWorkflowError] = useState<string | null>(null)
   const [workflowRunning, setWorkflowRunning] = useState(false)
   const hasParsed = parsedStatements.length > 0

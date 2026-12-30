@@ -1,7 +1,8 @@
 // PortalConfirmPanel — magic-link client confirm of low-confidence lines.
 // Auditable: accept/change writes events; no fake client login identity.
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useState } from 'react'
+import { useInitialLoad } from '@/hooks/useInitialLoad'
 import { CheckCircle, ShieldCheck, Loader2 } from 'lucide-react'
 import type { DocumentLineItem } from '@/types'
 import type { ConfirmPolicy } from '@/lib/portal-confirm'
@@ -53,9 +54,7 @@ export function PortalConfirmPanel({
     }
   }, [portalToken, uploadId, policy])
 
-  useEffect(() => {
-    void refresh()
-  }, [refresh])
+  useInitialLoad(refresh)
 
   if (policy === 'off') return null
 
